@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.1.0',
+  version: '1.2.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -2840,11 +2840,82 @@ document.addEventListener('keydown', function (e) {
   if (e.key === 'Escape') closeModal();
 });
 
+/* ------------------------- version / update flow ------------------------- */
+/*
+   The service worker takes over as soon as a new version is fetched
+   (skipWaiting + clients.claim in service-worker.js). This code watches for that
+   and shows a calm notice, because the page still runs the old JavaScript until
+   it reloads. The notice never appears on a first install, and never appears
+   when there is nothing new.
+*/
+
+const hadControllerAtBoot = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+
+function showUpdateNotice(kind) {
+  const el = $('#updateBanner');
+  if (!el) return;
+  const title = $('#updateTitle');
+  const sub = $('#updateSub');
+  const btn = $('#btnUpdateNow');
+  if (kind === 'applied') {
+    if (title) title.textContent = 'النسخة الجديدة اشتغلت';
+    if (sub) sub.textContent = 'اضغط تحديث عشان تفتحها. بياناتك هتفضل زي ما هي.';
+    if (btn) btn.textContent = 'تحديث الآن';
+  } else {
+    if (title) title.textContent = 'فيه نسخة جديدة من إنجاز';
+    if (sub) sub.textContent = 'نزّلناها في الخلفية. اضغط تحديث عشان تفتحها.';
+    if (btn) btn.textContent = 'تحديث';
+  }
+  el.hidden = false;
+}
+
+function hideUpdateNotice() {
+  const el = $('#updateBanner');
+  if (el) el.hidden = true;
+}
+
+function reloadIntoNewVersion() {
+  try {
+    persist();
+  } catch (e) { /* never block the reload */ }
+  hideUpdateNotice();
+  location.reload();
+}
+
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () {
-    navigator.serviceWorker.register('service-worker.js').catch(function (err) {
+    navigator.serviceWorker.register('service-worker.js').then(function (reg) {
+      /* look for a new version on each visit, when the tab is refocused, and hourly */
+      const checkForUpdate = function () { reg.update().catch(function () {}); };
+      setInterval(checkForUpdate, 60 * 60 * 1000);
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) checkForUpdate();
+      });
+      reg.addEventListener('updatefound', function () {
+        const incoming = reg.installing;
+        if (!incoming) return;
+        incoming.addEventListener('statechange', function () {
+          if (incoming.state === 'installed' && navigator.serviceWorker.controller) {
+            showUpdateNotice('ready');
+          }
+        });
+      });
+    }).catch(function (err) {
       console.warn('[Engaz] service worker registration failed', err);
     });
+  });
+
+  navigator.serviceWorker.addEventListener('controllerchange', function () {
+    /* a first install also fires this; only a real update deserves a notice */
+    if (!hadControllerAtBoot) return;
+    showUpdateNotice('applied');
+  });
+
+  document.addEventListener('DOMContentLoaded', function () {
+    const now = $('#btnUpdateNow');
+    const backup = $('#btnUpdateBackup');
+    if (now) now.addEventListener('click', reloadIntoNewVersion);
+    if (backup) backup.addEventListener('click', function () { HANDLERS.export(); });
   });
 }
 
