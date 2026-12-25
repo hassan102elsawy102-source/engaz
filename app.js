@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.3.0',
+  version: '1.4.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -60,6 +60,26 @@ const LEDGER_TYPES = {
   reversal:         { name: 'قيد عكسي',           dir: 'neutral', icon: 'i-back' },
   adjustment:       { name: 'تسوية',              dir: 'neutral', icon: 'i-cog' }
 };
+
+/* ------------------------- أذكار / dhikr (verified) ---------------------
+   Every string below was copied from a source that was actually fetched on
+   2026-12-25 — none of it is written from memory:
+     - Qur'an: the Uthmani edition served by api.alquran.cloud (ayah endpoints).
+     - adhkar: hisnmuslim.com (حصن المسلم) and the Arabic matn on sunnah.com,
+       with the hadith each one comes from named in `src`.
+   Each item is shown in full, with its citation, and never shortened.
+   Do not reword, re-vocalise or edit these strings without re-fetching. */
+
+const DHIKR = [
+  { kind: "quran", text: "وَأَن لَّيْسَ لِلْإِنسَٰنِ إِلَّا مَا سَعَىٰ", src: "سورة النجم · الآية ٣٩" },
+  { kind: "quran", text: "إِنَّ مَعَ ٱلْعُسْرِ يُسْرًۭا", src: "سورة الشرح · الآية ٦" },
+  { kind: "quran", text: "فَٱذْكُرُونِىٓ أَذْكُرْكُمْ وَٱشْكُرُوا۟ لِى وَلَا تَكْفُرُونِ", src: "سورة البقرة · الآية ١٥٢" },
+  { kind: "dhikr", text: "اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ، وَعَلَى آلِ مُحَمَّدٍ، كَمَا صَلَّيْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ، اللَّهُمَّ بَارِكْ عَلَى مُحَمَّدٍ، وَعَلَى آلِ مُحَمَّدٍ، كَمَا بَارَكْتَ عَلَى إِبْرَاهِيمَ، وَعَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ", src: "الصلاة الإبراهيمية · صحيح البخاري ٣٣٧٠" },
+  { kind: "dhikr", text: "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ: عَدَدَ خَلْقِهِ، وَرِضَا نَفْسِهِ، وَزِنَةَ عَرْشِهِ، وَمِدَادَ كَلِمَاتِهِ", src: "صحيح مسلم ٢٧٢٦" },
+  { kind: "dhikr", text: "أَسْتَغْفِرُ اللَّهَ وَأَتُوبُ إِلَيْهِ", src: "صحيح البخاري ٦٣٠٧" },
+  { kind: "dhikr", text: "بِسْمِ اللَّهِ الَّذِي لاَ يَضُرُّ مَعَ اسْمِهِ شَيْءٌ فِي الْأَرْضِ وَلاَ فِي السّمَاءِ وَهُوَ السَّمِيعُ الْعَلِيمُ", src: "حصن المسلم · أذكار الصباح والمساء" },
+  { kind: "dhikr", text: "اللَّهُمَّ إِنِّي أَسْأَلُكَ عِلْماً نَافِعاً، وَرِزْقاً طَيِّباً، وَعَمَلاً مُتَقَبَّلاً", src: "حصن المسلم · أذكار الصباح والمساء" },
+];
 
 /* --------------------------------- utils --------------------------------- */
 
@@ -297,7 +317,7 @@ function blankState() {
   return {
     schema: APP.schema,
     createdAt: new Date().toISOString(),
-    profile: { name: 'حسن' },
+    profile: { name: '' },
     wallet: { balance: 0, totalEarned: 0, totalSpent: 0, totalSaved: 0 },
     stats: { xp: 0, streak: 0, bestStreak: 0, lastApprovalDay: null },
     tasks: [],
@@ -312,6 +332,7 @@ function blankState() {
       autoSavePercent: 0,
       autoSaveGoalId: null,
       installDismissed: false,
+      welcomed: false,
       seeded: false,
       theme: 'dark'
     },
@@ -325,6 +346,10 @@ function migrate(saved) {
   if (!saved || typeof saved !== 'object') return base;
   const merged = Object.assign(base, saved);
   merged.wallet = Object.assign(base.wallet, saved.wallet || {});
+  /* the name is the user's own now: never fill it in for them, and never
+     overwrite a name that is already saved on this device. */
+  merged.profile = Object.assign({ name: '' }, saved.profile || {});
+  if (typeof merged.profile.name !== 'string') merged.profile.name = '';
   merged.stats = Object.assign(base.stats, saved.stats || {});
   merged.settings = Object.assign(base.settings, saved.settings || {});
   merged.counters = Object.assign(base.counters, saved.counters || {});
@@ -1199,6 +1224,8 @@ function render() {
 
 function afterRender(route) {
   if (route === 'stats') drawCharts();
+  if (route === 'home') mountDhikr();
+  else if (dhikrTimer) { clearInterval(dhikrTimer); dhikrTimer = null; }
 }
 
 /* ------------------------------- home screen ---------------------------- */
@@ -1251,6 +1278,9 @@ function homeScreen() {
       '</div>' +
     '</div>' +
 
+    /* dhikr / Qur'an card */
+    dhikrCardHTML() +
+
     /* tiles */
     '<div class="tiles">' +
       '<div class="tile"><div class="tile-ico green"><svg class="ico"><use href="#i-check"/></svg></div><b>' + approved.length + '</b><span>مهام مكتملة</span></div>' +
@@ -1288,6 +1318,77 @@ function homeScreen() {
     '</div>' +
 
   '</section>';
+}
+
+/* ------------------------- dhikr card (home) ---------------------------- */
+
+/* starts somewhere different each day and each quarter of the day, so the
+   card is not always showing the same line when the app opens */
+let dhikrIndex = (new Date().getDate() + Math.floor(new Date().getHours() / 6)) % DHIKR.length;
+let dhikrTimer = null;
+
+function dhikrOrnament() {
+  return '<svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round">' +
+    '<path d="M50 3 62.5 26.5 88 21 78.5 45.5 97 62 73 69.5 74.5 95 50 82.5 25.5 95 27 69.5 3 62 21.5 45.5 12 21 37.5 26.5Z"/>' +
+    '<circle cx="50" cy="50" r="17"/>' +
+  '</svg>';
+}
+
+function dhikrInnerHTML() {
+  const idx = dhikrIndex % DHIKR.length;
+  const item = DHIKR[idx];
+  const dots = DHIKR.map(function (_, i) {
+    return '<button class="dhikr-dot' + (i === idx ? ' on' : '') + '" data-dhikr="' + i + '" aria-label="ذكر ' + (i + 1) + '"></button>';
+  }).join('');
+  return '' +
+    '<div class="dhikr-top">' +
+      '<span class="dhikr-label"><svg class="ico"><use href="#i-spark"/></svg>' + (item.kind === 'quran' ? 'آية اليوم' : 'ذكر اليوم') + '</span>' +
+      '<span class="dhikr-count">' + (idx + 1) + ' / ' + DHIKR.length + '</span>' +
+    '</div>' +
+    '<div class="dhikr-body">' +
+      '<p class="dhikr-text">' + esc(item.text) + '</p>' +
+      '<cite class="dhikr-src">' + esc(item.src) + '</cite>' +
+    '</div>' +
+    '<div class="dhikr-dots">' + dots + '</div>';
+}
+
+function dhikrCardHTML() {
+  return '' +
+    '<section class="dhikr" id="dhikrCard" aria-label="آية وذكر">' +
+      '<div class="dhikr-orn" aria-hidden="true">' + dhikrOrnament() + '</div>' +
+      '<div class="dhikr-inner" id="dhikrInner">' + dhikrInnerHTML() + '</div>' +
+    '</section>';
+}
+
+function swapDhikr() {
+  const inner = $('#dhikrInner');
+  if (!inner) return;
+  inner.classList.add('fade');
+  setTimeout(function () {
+    const el = $('#dhikrInner');
+    if (!el) return;
+    el.innerHTML = dhikrInnerHTML();
+    el.classList.remove('fade');
+  }, 260);
+}
+
+function mountDhikr() {
+  if (dhikrTimer) { clearInterval(dhikrTimer); dhikrTimer = null; }
+  const card = $('#dhikrCard');
+  if (!card) return;
+  card.addEventListener('click', function (ev) {
+    const dot = ev.target.closest('[data-dhikr]');
+    if (!dot) return;
+    dhikrIndex = Number(dot.dataset.dhikr) || 0;
+    swapDhikr();
+  });
+  /* a quiet rotation, never a notification: only while the home screen is up
+     and the app is in the foreground */
+  dhikrTimer = setInterval(function () {
+    if (document.hidden || currentRoute !== 'home' || !$('#dhikrCard')) return;
+    dhikrIndex = (dhikrIndex + 1) % DHIKR.length;
+    swapDhikr();
+  }, 45000);
 }
 
 /* --------------------------- quick add / fab wiring --------------------- */
@@ -2509,7 +2610,7 @@ function moreScreen() {
         '<div class="row" style="gap:10px">' +
           '<div class="brand-mark" style="width:44px;height:44px;border-radius:14px">' +
             '<svg viewBox="0 0 512 512"><defs><linearGradient id="bmm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff3d3d"/><stop offset="0.5" stop-color="#dd0000"/><stop offset="1" stop-color="#8f0000"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#bmm)"/><path d="M138.6 309.0 L214.3 412.7 L257.7 371.3 L157.4 291.0 Z" fill="#fff"/><path d="M259.2 411.0 L412.5 193.0 L395.5 179.0 L212.8 373.0 Z" fill="#fff"/><circle cx="148" cy="300" r="13" fill="#fff"/><circle cx="404" cy="186" r="11" fill="#fff"/><circle cx="236" cy="392" r="30" fill="#fff"/><circle cx="386" cy="408" r="24" fill="#ffd9a0"/></svg></div>' +
-          '<div><div style="font-size:16px;font-weight:800">' + esc(state.profile.name) + '</div>' +
+          '<div><div style="font-size:16px;font-weight:800">' + esc(state.profile.name || 'صاحبي') + '</div>' +
             '<div class="tiny muted">مستوى ' + lvl.level + ' · ' + esc(lvl.title) + ' · ' + state.stats.xp + ' XP</div></div>' +
         '</div>' +
         '<span class="chip green">' + esc(fmtMoney(state.wallet.balance)) + '</span>' +
@@ -2522,6 +2623,7 @@ function moreScreen() {
         '<span class="chev"><svg class="ico"><use href="#i-back"/></svg></span></button>';
     }).join('') + '</div>' +
     '<p class="tiny muted" style="text-align:center">إنجاز ' + APP.version + ' · بياناتك محفوظة على جهازك</p>' +
+    '<p class="more-credit">صنعه <span class="sig-hand sig-inline">حسن الصاوي</span></p>' +
   '</section>';
 }
 
@@ -2537,8 +2639,18 @@ function settingsScreen() {
     '<div class="card">' +
       '<div class="card-head"><h3><svg class="ico"><use href="#i-spark"/></svg> الملف الشخصي</h3></div>' +
       '<div class="field" style="margin-bottom:8px"><label for="s-name">الاسم</label>' +
-        '<input class="input" id="s-name" value="' + esc(state.profile.name) + '" maxlength="30"></div>' +
+        '<input class="input" id="s-name" value="' + esc(state.profile.name) + '" maxlength="30" placeholder="اسمك" autocomplete="given-name"></div>' +
       '<button class="btn btn-ghost btn-sm" data-act="save-name">حفظ الاسم</button>' +
+    '</div>' +
+
+    '<div class="card about">' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-spark"/></svg> عن إنجاز</h3></div>' +
+      '<p class="about-txt">إنجاز تطبيق مهام ومكافآت: تحط قيمة لكل مهمة، تعتمدها لما تخلص، والمكافأة تنزل في محفظتك.</p>' +
+      '<div class="sig">' +
+        '<span class="sig-lbl">صنعه</span>' +
+        '<span class="sig-hand">حسن الصاوي</span>' +
+        '<svg class="sig-stroke" viewBox="0 0 200 10" preserveAspectRatio="none" aria-hidden="true"><path d="M2 7.2C34 3.4 78 2.4 118 4.1c28 1.2 52 3.2 80 4.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>' +
+      '</div>' +
     '</div>' +
 
     '<div class="card">' +
@@ -2661,6 +2773,46 @@ HANDLERS['seed-demo'] = function () {
   navigate('tasks');
   render();
 };
+
+/* ------------------------------- welcome -------------------------------- */
+
+/* First open only: ask the person for their own name. Nothing is prefilled,
+   skipping is one tap, and it never comes back — and it never appears at all
+   for someone who already has a name saved on this device. */
+function maybeWelcome() {
+  if (state.profile.name || state.settings.welcomed) return;
+  const el = $('#welcome');
+  if (!el) return;
+  el.hidden = false;
+  const input = $('#welcomeName');
+  if (input) setTimeout(function () { try { input.focus(); } catch (e) {} }, 380);
+}
+
+function closeWelcome() {
+  const el = $('#welcome');
+  if (el) el.hidden = true;
+}
+
+function wireWelcome() {
+  const form = $('#welcomeForm');
+  if (form) form.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    const name = String((($('#welcomeName') || {}).value) || '').trim().slice(0, 30);
+    commit('welcome', function () {
+      state.settings.welcomed = true;
+      if (name) state.profile.name = name;
+    });
+    closeWelcome();
+    render();
+    if (name) toast('أهلاً يا ' + name + ' 👋', 'success');
+  });
+  const skip = $('#welcomeSkip');
+  if (skip) skip.addEventListener('click', function () {
+    commit('welcome-skip', function () { state.settings.welcomed = true; });
+    closeWelcome();
+    render();
+  });
+}
 
 /* -------------------------------- install ------------------------------- */
 
@@ -2828,6 +2980,9 @@ async function boot() {
   if (!location.hash) location.hash = '#/home';
   render();
   persist();
+
+  wireWelcome();
+  maybeWelcome();
 
   /* only offer install when the browser actually says the app is installable */
   showInstallBanner();

@@ -2,7 +2,7 @@
    Caches the app shell so the app opens and works offline.
    Bump CACHE_VERSION whenever the shell files change. */
 
-const CACHE_VERSION = 'engaz-v1.3.0';
+const CACHE_VERSION = 'engaz-v1.4.0';
 const SHELL = [
   './',
   './index.html',
@@ -12,7 +12,9 @@ const SHELL = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
-  './icons/apple-touch-icon.png'
+  './icons/apple-touch-icon.png',
+  './fonts/noto-naskh-arabic.woff2',
+  './fonts/aref-ruqaa-arabic.woff2'
 ];
 
 self.addEventListener('install', (event) => {
