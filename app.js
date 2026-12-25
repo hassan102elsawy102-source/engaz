@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.4.0',
+  version: '1.4.1',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -2682,9 +2682,9 @@ function settingsScreen() {
     '</div>' +
 
     '<div class="card">' +
-      '<div class="card-head"><h3><svg class="ico"><use href="#i-trash"/></svg> تصفير</h3></div>' +
-      '<p class="tiny muted">هيمسح كل المهام والقيود والأهداف والمنتجات من الجهاز.</p>' +
-      '<button class="btn btn-danger btn-block btn-sm" style="margin-top:8px" data-act="reset-all">مسح كل البيانات</button>' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-trash"/></svg> البدء من جديد</h3></div>' +
+      '<p class="tiny muted">هيتمسح الاسم والتقدم وكل البيانات المحفوظة على الجهاز ده بس، وبعدها هتبدأ من خطوة الترحيب زي أول مرة. ده مش هيأثر على أي جهاز تاني.</p>' +
+      '<button class="btn btn-danger btn-block btn-sm" style="margin-top:8px" data-act="reset-all">ابدأ من جديد</button>' +
     '</div>' +
 
     '<p class="tiny muted" style="text-align:center;line-height:1.9">كل الأرصدة داخل التطبيق افتراضية بوحدة ' + APP.currency +
@@ -2743,20 +2743,25 @@ HANDLERS.import = function () {
 
 HANDLERS['reset-all'] = function () {
   confirmDialog({
-    title: 'مسح كل البيانات؟',
-    message: 'هتمسح المهام والقيود والأهداف والمكافآت والإشعارات من الجهاز. مش هينفع نرجّعها إلا لو عندك نسخة مصدرة.',
-    danger: true, confirmText: 'امسح كل حاجة'
-  }).then(function (ok) {
+    title: 'تبدأ من جديد على الجهاز ده؟',
+    message: 'هيمسح الاسم والتقدم وكل البيانات المحفوظة على الجهاز ده بس. مش هيأثر على أي جهاز تاني، ومش هينفع ترجع البيانات إلا لو عندك نسخة احتياطية.',
+    danger: true, confirmText: 'امسح وابدأ من جديد'
+  }).then(async function (ok) {
     if (!ok) return;
-    EngazStorage.clear().then(function () {
+    try {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+      await saveChain;
+      await EngazStorage.clear();
       state = blankState();
       seedDefaults();
-      booted = true;
-      persist();
-      toast('اتمسحت البيانات', 'info');
+      await EngazStorage.save(JSON.parse(JSON.stringify(state)));
+      toast('رجعت للبداية على الجهاز ده', 'info');
       navigate('home');
       render();
-    });
+      maybeWelcome();
+    } catch (err) {
+      handleError(err);
+    }
   });
 };
 
