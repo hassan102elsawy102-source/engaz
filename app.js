@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.4.2',
+  version: '1.4.3',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -1021,6 +1021,7 @@ function closeModal() {
 
 function confirmDialog(opts) {
   return new Promise((resolve) => {
+    let confirmed = false;
     openModal({
       title: opts.title || 'متأكد؟',
       body: '<p class="sm dim" style="line-height:1.8">' + esc(opts.message || '') + '</p>' +
@@ -1029,11 +1030,12 @@ function confirmDialog(opts) {
         '<button class="btn ' + (opts.danger ? 'btn-danger' : 'btn-primary') + '" id="confirmYes">' + esc(opts.confirmText || 'تأكيد') + '</button>',
       onMount: function () {
         $('#confirmYes').addEventListener('click', function () {
+          confirmed = true;
           closeModal();
           resolve(true);
         });
       },
-      onClose: function () { resolve(false); }
+      onClose: function () { if (!confirmed) resolve(false); }
     });
   });
 }
