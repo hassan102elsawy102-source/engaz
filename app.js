@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.4.1',
+  version: '1.4.2',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -1322,9 +1322,23 @@ function homeScreen() {
 
 /* ------------------------- dhikr card (home) ---------------------------- */
 
-/* starts somewhere different each day and each quarter of the day, so the
-   card is not always showing the same line when the app opens */
-let dhikrIndex = (new Date().getDate() + Math.floor(new Date().getHours() / 6)) % DHIKR.length;
+/* Advance the opening selection once per app load; later renders keep the
+   same in-memory index, while the existing timer can rotate it quietly. */
+const DHIKR_OPEN_KEY = APP.dbName + ':dhikr-open-index';
+function firstDhikrForOpen() {
+  try {
+    const previous = localStorage.getItem(DHIKR_OPEN_KEY);
+    const previousIndex = previous === null ? -1 : Number(previous);
+    const next = Number.isInteger(previousIndex) && previousIndex >= 0 && previousIndex < DHIKR.length
+      ? (previousIndex + 1) % DHIKR.length
+      : 0;
+    localStorage.setItem(DHIKR_OPEN_KEY, String(next));
+    return next;
+  } catch (e) {
+    return (new Date().getDate() + Math.floor(new Date().getHours() / 6)) % DHIKR.length;
+  }
+}
+let dhikrIndex = firstDhikrForOpen();
 let dhikrTimer = null;
 
 function dhikrOrnament() {
@@ -2752,6 +2766,7 @@ HANDLERS['reset-all'] = function () {
       if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
       await saveChain;
       await EngazStorage.clear();
+      try { localStorage.removeItem(DHIKR_OPEN_KEY); } catch (e) {}
       state = blankState();
       seedDefaults();
       await EngazStorage.save(JSON.parse(JSON.stringify(state)));
