@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.5.0',
+  version: '1.6.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -54,6 +54,7 @@ const LEVEL_TITLES = ['مبتدئ', 'مثابر', 'منظّم', 'محترف', '�
 
 const LEDGER_TYPES = {
   task_reward:      { name: 'مكافأة مهمة',        dir: 'in',  icon: 'i-check'  },
+  pomo_reward:      { name: 'مكافأة بومودورو',    dir: 'in',  icon: 'i-clock'  },
   purchase:         { name: 'شراء مكافأة',        dir: 'out', icon: 'i-store'  },
   savings_allocate: { name: 'تخصيص للادخار',      dir: 'out', icon: 'i-target' },
   savings_release:  { name: 'استرجاع من الادخار', dir: 'in',  icon: 'i-wallet' },
@@ -165,6 +166,18 @@ function uidNum() { return Math.floor(Math.random() * 1e9); }
 /* All money is stored as integer piasters (1 ج.م = 100 قرش) to avoid float drift. */
 
 const CENTS = 100;
+
+/* -------------------------------- pomodoro ------------------------------
+   25 minutes pays 10 ج.م and the hour is 20 ج.م, so the rate is 20 per hour.
+   Kept in piasters like every other amount in the app. */
+
+const POMO = {
+  minutes: 25,
+  sessionMs: 25 * 60 * 1000,
+  reward: 10 * CENTS,
+  ratePerHour: 20 * CENTS,
+  xp: 8
+};
 
 function toCents(value) {
   const n = Number(String(value).replace(/[^\d.\-]/g, ''));
@@ -334,8 +347,11 @@ function blankState() {
       installDismissed: false,
       welcomed: false,
       seeded: false,
-      theme: 'dark'
+      theme: 'dark',
+      sound: true,
+      widgets: ['pomo', 'tasks', 'balance', 'streak']
     },
+    pomo: { status: 'idle', endsAt: null, remainingMs: 0, sessionId: null, lastDoneAt: null },
     counters: { ledger: 0, task: 0 }
   };
 }
@@ -352,6 +368,9 @@ function migrate(saved) {
   if (typeof merged.profile.name !== 'string') merged.profile.name = '';
   merged.stats = Object.assign(base.stats, saved.stats || {});
   merged.settings = Object.assign(base.settings, saved.settings || {});
+  if (!Array.isArray(merged.settings.widgets)) merged.settings.widgets = base.settings.widgets.slice();
+  if (typeof merged.settings.sound !== 'boolean') merged.settings.sound = true;
+  merged.pomo = Object.assign({ status: 'idle', endsAt: null, remainingMs: 0, sessionId: null, lastDoneAt: null }, saved.pomo || {});
   merged.counters = Object.assign(base.counters, saved.counters || {});
   ['tasks', 'ledger', 'products', 'purchases', 'goals', 'notifications', 'achievements'].forEach((k) => {
     if (!Array.isArray(merged[k])) merged[k] = [];
@@ -442,8 +461,8 @@ function postLedger(opts) {
   };
   state.ledger.unshift(entry);
   state.wallet.balance = after;
-  if (opts.type === 'task_reward' || opts.type === 'savings_release') {
-    if (opts.type === 'task_reward') state.wallet.totalEarned += amount;
+  if (opts.type === 'task_reward' || opts.type === 'pomo_reward' || opts.type === 'savings_release') {
+    if (opts.type === 'task_reward' || opts.type === 'pomo_reward') state.wallet.totalEarned += amount;
   }
   if (opts.type === 'purchase') state.wallet.totalSpent += Math.abs(amount);
   return entry;
@@ -500,6 +519,7 @@ function addXp(amount, reason) {
     notify('level', 'مستوى جديد: ' + after + ' 🎉',
       'وصلت للمستوى ' + after + ' — ' + levelInfo(state.stats.xp).title + '. كمّل كده!');
     toast('مبروك! وصلت للمستوى ' + after, 'success');
+    Sound.play('level');
   }
   checkAchievements();
 }
@@ -970,6 +990,103 @@ class ValidationError extends Error {
    app.js (3/6) — UI primitives (toast, modal, forms), router, home screen
    ========================================================================== */
 
+/* --------------------------------- sound -------------------------------- */
+/*
+   Every UI sound is synthesised with the Web Audio API. Nothing is downloaded,
+   nothing is cached, no audio files sit in the bundle, and the cues work offline.
+   A cue never blocks the UI: the AudioContext is opened once on the first
+   gesture and each note is scheduled on the audio clock, not on the main thread.
+   The mute switch in الإعدادات (state.settings.sound) is respected everywhere.
+*/
+
+const Sound = (function () {
+  let ctx = null;
+  let master = null;
+  let lastTap = 0;
+
+  function enabled() {
+    return !!(state && state.settings && state.settings.sound !== false);
+  }
+
+  function ensure() {
+    if (ctx) return ctx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    try {
+      ctx = new AC();
+      master = ctx.createGain();
+      master.gain.value = 0.45;
+      master.connect(ctx.destination);
+    } catch (e) { ctx = null; }
+    return ctx;
+  }
+
+  function unlock() {
+    const c = ensure();
+    if (c && c.state === 'suspended') c.resume().catch(function () {});
+  }
+
+  /* one short voice: oscillator plus a soft gain envelope */
+  function voice(freq, at, dur, type, peak, glideTo) {
+    const c = ctx;
+    if (!c) return;
+    const t0 = c.currentTime + at;
+    const osc = c.createOscillator();
+    const g = c.createGain();
+    osc.type = type || 'sine';
+    osc.frequency.setValueAtTime(freq, t0);
+    if (glideTo) osc.frequency.exponentialRampToValueAtTime(glideTo, t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(peak == null ? 0.16 : peak, t0 + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(g);
+    g.connect(master);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.03);
+  }
+
+  const CUES = {
+    /* soft click for buttons and navigation */
+    tap: function () { voice(1180, 0, 0.055, 'triangle', 0.05, 900); },
+    /* check / done: two rising notes when a task is finished */
+    done: function () { voice(784, 0, 0.14, 'sine', 0.16); voice(1175, 0.09, 0.22, 'sine', 0.14); },
+    /* approved reward: a small three-note lift */
+    reward: function () { voice(659, 0, 0.12, 'sine', 0.15); voice(988, 0.08, 0.16, 'sine', 0.14); voice(1319, 0.17, 0.3, 'sine', 0.13); },
+    /* purchase: the coin "ching" */
+    coin: function () { voice(1568, 0, 0.09, 'square', 0.06); voice(2093, 0.07, 0.16, 'square', 0.055); voice(2637, 0.15, 0.26, 'sine', 0.09); },
+    /* level up */
+    level: function () { [523, 659, 784, 1047].forEach(function (f, i) { voice(f, i * 0.09, 0.3, 'sine', 0.13); }); },
+    /* error */
+    error: function () { voice(320, 0, 0.14, 'sawtooth', 0.07, 220); voice(190, 0.12, 0.22, 'sawtooth', 0.06, 140); },
+    /* pomodoro finished */
+    pomo: function () { [880, 1109, 1319, 1760].forEach(function (f, i) { voice(f, i * 0.14, 0.5, 'sine', 0.12); }); }
+  };
+
+  return {
+    unlock: unlock,
+    enabled: enabled,
+    play: function (name) {
+      if (!enabled()) return;
+      const cue = CUES[name];
+      if (!cue) return;
+      if (name === 'tap') {
+        const now = Date.now();
+        if (now - lastTap < 55) return;
+        lastTap = now;
+      }
+      const c = ensure();
+      if (!c) return;
+      if (c.state === 'suspended') c.resume().catch(function () {});
+      try { cue(); } catch (e) { /* a sound must never break an action */ }
+    }
+  };
+})();
+
+/* browsers only allow audio after a gesture: open the context on the first one */
+['pointerdown', 'keydown', 'touchstart'].forEach(function (evt) {
+  window.addEventListener(evt, function () { Sound.unlock(); }, { once: true, passive: true });
+});
+
 /* --------------------------------- toast -------------------------------- */
 
 const TOAST_ICONS = { success: 'i-check', error: 'i-x', info: 'i-bell' };
@@ -978,6 +1095,7 @@ function toast(message, kind) {
   const wrap = $('#toastWrap');
   if (!wrap) return;
   const type = kind || 'info';
+  if (type === 'error') Sound.play('error');
   const el = document.createElement('div');
   el.className = 'toast ' + type;
   el.innerHTML = '<span class="ti"><svg class="ico"><use href="#' + (TOAST_ICONS[type] || 'i-bell') + '"/></svg></span>' +
@@ -1098,20 +1216,20 @@ function todayApproved() {
 
 function todayEarnings() {
   const t = dayKey();
-  return state.ledger.filter((e) => e.type === 'task_reward' && dayKey(e.ts) === t)
+  return state.ledger.filter((e) => (e.type === 'task_reward' || e.type === 'pomo_reward') && dayKey(e.ts) === t)
     .reduce((a, e) => a + e.amount, 0);
 }
 
 function weekEarnings() {
   const start = startOfWeek().getTime();
-  return state.ledger.filter((e) => e.type === 'task_reward' && new Date(e.ts).getTime() >= start)
+  return state.ledger.filter((e) => (e.type === 'task_reward' || e.type === 'pomo_reward') && new Date(e.ts).getTime() >= start)
     .reduce((a, e) => a + e.amount, 0);
 }
 
 function monthEarnings() {
   const now = new Date();
   return state.ledger.filter((e) => {
-    if (e.type !== 'task_reward') return false;
+    if (e.type !== 'task_reward' && e.type !== 'pomo_reward') return false;
     const d = new Date(e.ts);
     return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
   }).reduce((a, e) => a + e.amount, 0);
@@ -1171,7 +1289,7 @@ function ledgerRow(e) {
   const meta = LEDGER_TYPES[e.type] || { name: 'عملية', dir: 'neutral', icon: 'i-wallet' };
   const dir = e.amount > 0 ? 'in' : (e.amount < 0 ? 'out' : 'neutral');
   const isReversed = state.ledger.some(function (x) { return x.reversalOf === e.id; });
-  const canReverse = !isReversed && ['task_reward', 'purchase', 'savings_allocate', 'savings_release'].indexOf(e.type) >= 0;
+  const canReverse = !isReversed && ['task_reward', 'pomo_reward', 'purchase', 'savings_allocate', 'savings_release'].indexOf(e.type) >= 0;
   return '' +
     '<div class="ledger-row">' +
       '<div class="ledger-ico ' + dir + '"><svg class="ico"><use href="#' + meta.icon + '"/></svg></div>' +
@@ -1189,8 +1307,8 @@ function ledgerRow(e) {
 
 /* --------------------------------- router ------------------------------- */
 
-const ROUTES = ['home', 'tasks', 'store', 'wallet', 'more', 'stats', 'calendar', 'achievements', 'wishlist', 'notifications', 'settings', 'ledger'];
-const TAB_OF = { home: 'home', tasks: 'tasks', store: 'store', wallet: 'wallet', more: 'more',
+const ROUTES = ['home', 'tasks', 'pomo', 'store', 'wallet', 'more', 'stats', 'calendar', 'achievements', 'wishlist', 'notifications', 'settings', 'ledger'];
+const TAB_OF = { home: 'home', tasks: 'tasks', pomo: 'pomo', store: 'store', wallet: 'wallet', more: 'more',
   stats: 'more', calendar: 'more', achievements: 'more', wishlist: 'more', notifications: 'more',
   settings: 'more', ledger: 'wallet' };
 
@@ -1227,6 +1345,7 @@ function render() {
 
 function afterRender(route) {
   if (route === 'stats') drawCharts();
+  if (route === 'pomo' || route === 'home') pomoTick();
   if (route === 'home') mountDhikr();
   else if (dhikrTimer) { clearInterval(dhikrTimer); dhikrTimer = null; }
 }
@@ -1281,6 +1400,9 @@ function homeScreen() {
       '</div>' +
     '</div>' +
 
+    /* widgets */
+    widgetsSection() +
+
     /* dhikr / Qur'an card */
     dhikrCardHTML() +
 
@@ -1322,6 +1444,96 @@ function homeScreen() {
 
   '</section>';
 }
+
+/* -------------------------------- widgets ------------------------------- */
+/*
+   In-app widget cards: small glanceable panels on the home screen, in the app
+   palette. They live inside إنجاز — they are not Android home-screen widgets and
+   nothing in the UI claims they are.
+*/
+
+const WIDGETS = [
+  { id: 'pomo',    name: 'بومو',          icon: 'i-timer',  sub: 'مؤقت ٢٥ دقيقة' },
+  { id: 'tasks',   name: 'مهام النهاردة', icon: 'i-tasks',  sub: 'اللي خلص واللي فاضل' },
+  { id: 'balance', name: 'الرصيد',        icon: 'i-wallet', sub: 'رصيدك ومكسب النهاردة' },
+  { id: 'streak',  name: 'السلسلة',       icon: 'i-flame',  sub: 'أيام متتالية' }
+];
+
+function widgetEnabled(id) { return (state.settings.widgets || []).indexOf(id) >= 0; }
+
+function widgetCard(id) {
+  if (id === 'pomo') {
+    const ms = pomoDisplayMs();
+    const running = state.pomo.status === 'running';
+    return '' +
+      '<div class="widget widget-pomo" data-act="goto" data-id="pomo" role="button" tabindex="0">' +
+        '<div class="w-head"><span class="w-ico"><svg class="ico"><use href="#i-timer"/></svg></span>' +
+          '<span class="w-name">Pomo</span>' +
+          '<span class="chip ' + (running ? 'green' : 'outline') + ' w-chip">' + pomoStatusName() + '</span></div>' +
+        '<div class="w-clock" id="pomoWidgetClock" dir="ltr">' + pomoClock(ms) + '</div>' +
+        '<div class="w-sub">٢٥ دقيقة = ' + esc(fmtMoney(POMO.reward)) + '</div>' +
+        '<button class="widget-btn" data-act="pomo-toggle">' + (running ? 'إيقاف مؤقت' : (state.pomo.status === 'paused' ? 'كمّل' : 'ابدأ')) + '</button>' +
+      '</div>';
+  }
+  if (id === 'tasks') {
+    const list = state.tasks.filter(isTodayListTask);
+    const done = list.filter(function (t) { return t.status === 'approved'; }).length;
+    const pct = list.length ? Math.round((done / list.length) * 100) : 0;
+    return '' +
+      '<div class="widget" data-act="goto" data-id="tasks" role="button" tabindex="0">' +
+        '<div class="w-head"><span class="w-ico"><svg class="ico"><use href="#i-tasks"/></svg></span>' +
+          '<span class="w-name">مهام النهاردة</span></div>' +
+        '<div class="w-big">' + done + '<span class="w-of"> / ' + list.length + '</span></div>' +
+        '<div class="progress w-progress"><i style="width:' + pct + '%"></i></div>' +
+        '<div class="w-sub">' + (list.length ? 'فاضل ' + Math.max(0, list.length - done) + ' مهمة' : 'اكتب أول مهمة للنهاردة') + '</div>' +
+      '</div>';
+  }
+  if (id === 'balance') {
+    return '' +
+      '<div class="widget" data-act="goto" data-id="wallet" role="button" tabindex="0">' +
+        '<div class="w-head"><span class="w-ico"><svg class="ico"><use href="#i-wallet"/></svg></span>' +
+          '<span class="w-name">الرصيد</span></div>' +
+        '<div class="w-big">' + esc(fmtMoney(state.wallet.balance, { currency: false })) + '<span class="w-of"> ' + APP.currency + '</span></div>' +
+        '<div class="w-sub">مكسب النهاردة ' + esc(fmtMoney(todayEarnings())) + '</div>' +
+      '</div>';
+  }
+  if (id === 'streak') {
+    return '' +
+      '<div class="widget" data-act="goto" data-id="stats" role="button" tabindex="0">' +
+        '<div class="w-head"><span class="w-ico"><svg class="ico"><use href="#i-flame"/></svg></span>' +
+          '<span class="w-name">السلسلة</span></div>' +
+        '<div class="w-big">' + state.stats.streak + '<span class="w-of"> يوم</span></div>' +
+        '<div class="w-sub">أطول سلسلة ' + state.stats.bestStreak + ' يوم</div>' +
+      '</div>';
+  }
+  return '';
+}
+
+function widgetsSection() {
+  const on = WIDGETS.filter(function (w) { return widgetEnabled(w.id); });
+  return '' +
+    '<div class="widgets-block">' +
+      '<div class="widgets-head">' +
+        '<h3><svg class="ico"><use href="#i-spark"/></svg> الودجات</h3>' +
+        '<button class="link-btn" data-act="widgets">' + (on.length ? 'تعديل' : 'ضيف ودجت') + '<svg class="ico"><use href="#i-back"/></svg></button>' +
+      '</div>' +
+      (on.length
+        ? '<div class="widgets">' + on.map(function (w) { return widgetCard(w.id); }).join('') + '</div>'
+        : '<div class="card tight"><p class="tiny muted" style="margin:0">مفيش ودجات ظاهرة. دوس «ضيف ودجت» واختار اللي تحبه.</p></div>') +
+    '</div>';
+}
+
+function widgetToggleRows() {
+  return WIDGETS.map(function (w) {
+    const on = widgetEnabled(w.id);
+    return '<button class="switch-row" data-act="toggle-widget" data-id="' + w.id + '">' +
+      '<span class="mi-ico"><svg class="ico"><use href="#' + w.icon + '"/></svg></span>' +
+      '<span class="switch-txt"><b>' + esc(w.name) + '</b><span>' + esc(w.sub) + '</span></span>' +
+      '<span class="switch ' + (on ? 'on' : '') + '" aria-hidden="true"><i></i></span>' +
+    '</button>';
+  }).join('');
+}
+
 
 /* ------------------------- dhikr card (home) ---------------------------- */
 
@@ -1411,6 +1623,7 @@ function mountDhikr() {
 /* --------------------------- quick add / fab wiring --------------------- */
 
 document.addEventListener('click', function (ev) {
+  if (ev.target.closest('.nav-item, .menu-item, .btn, .mini-btn, .link-btn, .buy-btn, .widget-btn, [data-act]')) Sound.play('tap');
   const closer = ev.target.closest('[data-close-modal]');
   if (closer) { ev.preventDefault(); closeModal(); return; }
   const el = ev.target.closest('[data-act]');
@@ -1534,6 +1747,7 @@ HANDLERS['complete-task'] = function (id) {
   try {
     commit('complete', function () { completeTask(id); });
     const t = state.tasks.find((x) => x.id === id);
+    Sound.play('done');
     toast('خلصتها! «' + t.title + '» مستنية الاعتماد', 'success');
     render();
   } catch (err) { handleError(err); }
@@ -1563,6 +1777,7 @@ HANDLERS['approve-task'] = function (id) {
           let res;
           commit('approve', function () { res = approveTask(id); });
           closeModal();
+          Sound.play('reward');
           toast('اتضاف ' + fmtMoney(res.entry.amount) + ' للرصيد', 'success');
           render();
         } catch (err) {
@@ -1711,6 +1926,273 @@ HANDLERS['toggle-history'] = function () {
   render();
   const card = $('#historyCard');
   if (card) window.scrollTo(0, card.getBoundingClientRect().top + window.scrollY - 70);
+};
+
+/* -------------------------------- pomodoro ------------------------------ */
+/*
+   25 minutes pays 10 ج.م, the hour is 20 ج.م, so the rate is 20 per hour.
+   The session ends on a wall-clock deadline (not on a tick counter), so a
+   backgrounded tab that throttles timers still finishes on time. Only a session
+   that runs to the end pays: reset, pause-forever or closing the app pays nothing.
+*/
+
+function pomoRemaining() {
+  const p = state.pomo || {};
+  if (p.status === 'running' && p.endsAt) return Math.max(0, new Date(p.endsAt).getTime() - Date.now());
+  return Math.max(0, p.remainingMs || 0);
+}
+
+/* what the dial shows: a fresh session reads 25:00, not 00:00 */
+function pomoDisplayMs() {
+  const ms = pomoRemaining();
+  if (ms > 0) return ms;
+  return state.pomo.status === 'idle' ? POMO.sessionMs : 0;
+}
+
+function pomoClock(ms) {
+  const total = Math.ceil(ms / 1000);
+  return pad2(Math.floor(total / 60)) + ':' + pad2(total % 60);
+}
+
+function pomoProgress(ms) {
+  return clamp(1 - ms / POMO.sessionMs, 0, 1);
+}
+
+function pomoTodaySessions() {
+  const k = dayKey();
+  return state.ledger.filter(function (e) {
+    return e.type === 'pomo_reward' && !e.reversalOf && dayKey(e.ts) === k;
+  }).length;
+}
+
+function pomoTodayEarned() {
+  const k = dayKey();
+  return state.ledger.filter(function (e) {
+    return e.type === 'pomo_reward' && dayKey(e.ts) === k;
+  }).reduce(function (a, e) { return a + e.amount; }, 0);
+}
+
+function pomoStatusName() {
+  const st = state.pomo.status;
+  if (st === 'running') return 'شغال';
+  if (st === 'paused') return 'موقّف مؤقتًا';
+  return 'جاهز';
+}
+
+function pomoStart() {
+  commit('pomo-start', function () {
+    const p = state.pomo;
+    if (p.status === 'running') return;
+    const remaining = p.remainingMs > 0 ? p.remainingMs : POMO.sessionMs;
+    p.status = 'running';
+    p.remainingMs = remaining;
+    p.endsAt = new Date(Date.now() + remaining).toISOString();
+    if (!p.sessionId) p.sessionId = newId('pomo');
+  });
+}
+
+function pomoPause() {
+  commit('pomo-pause', function () {
+    const p = state.pomo;
+    if (p.status !== 'running') return;
+    p.remainingMs = pomoRemaining();
+    p.status = 'paused';
+    p.endsAt = null;
+  });
+}
+
+/* resetting or abandoning a session never pays anything */
+function pomoReset() {
+  commit('pomo-reset', function () {
+    state.pomo = { status: 'idle', endsAt: null, remainingMs: 0, sessionId: null, lastDoneAt: state.pomo.lastDoneAt || null };
+  });
+}
+
+/** a session that ran to the end: pays once per session, never twice */
+function pomoFinish() {
+  const p = state.pomo;
+  if (p.status !== 'running') return; /* nothing to pay for an idle session */
+  const sid = p.sessionId || newId('pomo');
+  let paid = 0;
+  commit('pomo-finish', function () {
+    const already = state.ledger.some(function (e) { return e.type === 'pomo_reward' && e.refId === sid; });
+    if (!already) {
+      postLedger({
+        type: 'pomo_reward',
+        amount: POMO.reward,
+        refType: 'pomo',
+        refId: sid,
+        description: 'بومودورو ' + POMO.minutes + ' دقيقة'
+      });
+      paid = POMO.reward;
+    }
+    addXp(POMO.xp, 'pomo');
+    p.status = 'idle';
+    p.endsAt = null;
+    p.remainingMs = 0;
+    p.sessionId = null;
+    p.lastDoneAt = new Date().toISOString();
+    notify('reward', 'خلصت جلسة بومودورو 🍅',
+      '٢٥ دقيقة تركيز = ' + fmtMoney(POMO.reward) + ' اتحطوا في رصيدك.');
+  });
+  if (paid) {
+    Sound.play('pomo');
+    toast('خلصت ٢٥ دقيقة تركيز! +' + fmtMoney(paid) + ' في الرصيد', 'success');
+  }
+  if (currentRoute === 'pomo' || currentRoute === 'home') render();
+}
+
+/* 250ms is enough for a seconds clock and cheap enough to leave running */
+function pomoTick() {
+  const p = state.pomo;
+  if (!p) return;
+  if (p.status === 'running' && pomoRemaining() <= 0) { pomoFinish(); return; }
+  const ms = pomoDisplayMs();
+  const clock = $('#pomoClock');
+  if (clock) clock.textContent = pomoClock(ms);
+  const bar = $('#pomoRingBar');
+  if (bar) {
+    const r = Number(bar.getAttribute('r')) || 76;
+    const c = 2 * Math.PI * r;
+    const prog = pomoProgress(ms);
+    bar.setAttribute('stroke-dashoffset', (c * (1 - prog)).toFixed(1));
+    bar.style.opacity = prog > 0 ? '1' : '0';
+  }
+  const wClock = $('#pomoWidgetClock');
+  if (wClock) wClock.textContent = pomoClock(ms);
+  const wBar = $('#pomoWidgetBar');
+  if (wBar) {
+    const r = Number(wBar.getAttribute('r')) || 26;
+    const c = 2 * Math.PI * r;
+    wBar.setAttribute('stroke-dashoffset', (c * (1 - pomoProgress(ms))).toFixed(1));
+  }
+}
+
+let pomoTimer = null;
+function watchPomo() {
+  if (pomoTimer) clearInterval(pomoTimer);
+  pomoTimer = setInterval(pomoTick, 250);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) pomoTick(); });
+  window.addEventListener('focus', pomoTick);
+}
+
+function pomoRing(progress, id, r, extraClass) {
+  const c = 2 * Math.PI * r;
+  return '<svg class="pomo-ring ' + (extraClass || '') + '" viewBox="0 0 180 180" aria-hidden="true">' +
+    '<circle class="pomo-track" cx="90" cy="90" r="' + r + '"/>' +
+    '<circle class="pomo-bar" id="' + id + '" cx="90" cy="90" r="' + r + '"' +
+      ' stroke-dasharray="' + c.toFixed(1) + '" stroke-dashoffset="' + (c * (1 - progress)).toFixed(1) + '"' +
+      (progress <= 0 ? ' style="opacity:0"' : '') + '/>' +
+  '</svg>';
+}
+
+function pomoScreen() {
+  const p = state.pomo;
+  const ms = pomoDisplayMs();
+  const running = p.status === 'running';
+  const sessions = pomoTodaySessions();
+  const earned = pomoTodayEarned();
+  return '' +
+  '<section class="screen">' +
+    '<div class="between">' +
+      '<div><h1 style="font-size:19px;font-weight:800">Pomo</h1>' +
+        '<p class="tiny muted">بومودورو: ٢٥ دقيقة تركيز، وبعدها راحة قصيرة.</p></div>' +
+      '<span class="chip ' + (running ? 'green' : 'outline') + '">' + pomoStatusName() + '</span>' +
+    '</div>' +
+
+    '<div class="card pomo-card">' +
+      '<div class="pomo-dial">' +
+        pomoRing(pomoProgress(ms), 'pomoRingBar', 76) +
+        '<div class="pomo-dial-in">' +
+          '<div class="pomo-clock" id="pomoClock" dir="ltr">' + pomoClock(ms) + '</div>' +
+          '<div class="pomo-clock-sub">' + (running ? 'ركّز في اللي قدامك' : (p.status === 'paused' ? 'وقفت مؤقتًا' : '٢٥ دقيقة')) + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="pomo-actions">' +
+        (running
+          ? '<button class="btn btn-primary btn-block" data-act="pomo-pause"><svg class="ico"><use href="#i-clock"/></svg> إيقاف مؤقت</button>'
+          : '<button class="btn btn-primary btn-block" data-act="pomo-start"><svg class="ico"><use href="#i-timer"/></svg> ' + (p.status === 'paused' ? 'كمّل الجلسة' : 'ابدأ جلسة ٢٥ دقيقة') + '</button>') +
+        (p.status !== 'idle' ? '<button class="btn btn-ghost btn-block" data-act="pomo-reset">إلغاء الجلسة</button>' : '') +
+      '</div>' +
+      '<p class="tiny muted" style="text-align:center;margin-top:10px">الجلسة بتتحسب بس لما الـ٢٥ دقيقة تخلص. لو ألغيتها أو قفلت التطبيق قبل كده، مش بتاخد حاجة.</p>' +
+    '</div>' +
+
+    '<div class="card">' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-wallet"/></svg> حساب البومو</h3></div>' +
+      '<div class="sum"><span>الجلسة (٢٥ دقيقة)</span><b class="pos">' + esc(fmtMoney(POMO.reward)) + '</b></div>' +
+      '<div class="sum"><span>الساعة</span><b class="pos">' + esc(fmtMoney(POMO.ratePerHour)) + '</b></div>' +
+      '<div class="sum"><span>جلسات النهاردة</span><b>' + sessions + '</b></div>' +
+      '<div class="sum"><span>مكسب البومو النهاردة</span><b class="pos">' + esc(fmtMoney(earned)) + '</b></div>' +
+      '<p class="tiny muted" style="margin-top:10px">كل جلسة بتنزل في المحفظة وفي سجل المعاملات زي أي مكافأة.</p>' +
+    '</div>' +
+
+    '<div class="card">' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-spark"/></svg> إزاي تستخدمه</h3></div>' +
+      '<div class="note">١. اختار حاجة واحدة تركز فيها. ٢. دوس ابدأ وسيب الموبايل. ٣. لما الجلسة تخلص هتسمع رنّة وتاخد ' + esc(fmtMoney(POMO.reward)) + ' على طول.</div>' +
+    '</div>' +
+  '</section>';
+}
+
+HANDLERS['pomo-start'] = function () {
+  try {
+    pomoStart();
+    Sound.play('tap');
+    toast('يلا بينا، ٢٥ دقيقة تركيز', 'info');
+    render();
+  } catch (err) { handleError(err); }
+};
+
+HANDLERS['pomo-pause'] = function () {
+  try {
+    pomoPause();
+    toast('اتوقف مؤقتًا. كمّل في أي وقت.', 'info');
+    render();
+  } catch (err) { handleError(err); }
+};
+
+HANDLERS['pomo-reset'] = function () {
+  confirmDialog({
+    title: 'تلغي الجلسة؟',
+    message: 'الجلسة هتبدأ من الأول، والوقت اللي عدّى مش هيتحسب ومش هتاخد مكافأة عليه.',
+    danger: true,
+    confirmText: 'الغي الجلسة'
+  }).then(function (ok) {
+    if (!ok) return;
+    try {
+      pomoReset();
+      toast('اتلغت الجلسة', 'info');
+      render();
+    } catch (err) { handleError(err); }
+  });
+};
+
+HANDLERS['pomo-toggle'] = function () {
+  try {
+    if (state.pomo.status === 'running') pomoPause(); else pomoStart();
+    render();
+  } catch (err) { handleError(err); }
+};
+
+HANDLERS['widgets'] = function () {
+  openModal({
+    title: 'الودجات',
+    body: '<p class="tiny muted" style="margin-bottom:10px">كروت صغيرة على شاشة الرئيسية بألوان إنجاز. دي ودجات جوه التطبيق نفسه — مش ودجت على شاشة الموبايل جنب التطبيقات.</p>' +
+      '<div class="stack" id="widgetList">' + widgetToggleRows() + '</div>',
+    footer: '<button class="btn btn-primary btn-block" data-close-modal>تمام</button>'
+  });
+};
+
+HANDLERS['toggle-widget'] = function (id) {
+  commit('widget', function () {
+    const list = (state.settings.widgets || []).slice();
+    const i = list.indexOf(id);
+    if (i >= 0) list.splice(i, 1); else list.push(id);
+    state.settings.widgets = WIDGETS.filter(function (w) { return list.indexOf(w.id) >= 0; })
+      .map(function (w) { return w.id; });
+  });
+  const box = $('#widgetList');
+  if (box) box.innerHTML = widgetToggleRows();
+  render();
 };
 
 /* ------------------------------ tasks screen ---------------------------- */
@@ -1978,6 +2460,7 @@ HANDLERS.buy = function (id) {
         try {
           commit('purchase', function () { purchaseProduct(id); });
           closeModal();
+          Sound.play('coin');
           toast('مبروك! اشتريت «' + p.name + '»', 'success');
           render();
         } catch (err) {
@@ -1994,7 +2477,7 @@ HANDLERS.buy = function (id) {
    ========================================================================== */
 
 function walletScreen() {
-  const rewards = state.ledger.filter((e) => e.type === 'task_reward').reduce((a, e) => a + e.amount, 0);
+  const rewards = state.ledger.filter((e) => e.type === 'task_reward' || e.type === 'pomo_reward').reduce((a, e) => a + e.amount, 0);
   const spent = state.ledger.filter((e) => e.type === 'purchase').reduce((a, e) => a + Math.abs(e.amount), 0);
   const saved = state.goals.reduce((a, g) => a + g.saved, 0);
   const transfers = (state.transfers || []).length;
@@ -2077,6 +2560,7 @@ function ledgerScreen() {
   const types = [
     { id: 'all', name: 'الكل' },
     { id: 'task_reward', name: 'مكافآت' },
+    { id: 'pomo_reward', name: 'بومودورو' },
     { id: 'purchase', name: 'مشتريات' },
     { id: 'savings_allocate', name: 'ادخار' },
     { id: 'savings_release', name: 'استرجاع' },
@@ -2138,7 +2622,7 @@ HANDLERS['reverse-entry'] = function (id) {
           if (p) p.reversed = true;
           state.wallet.totalSpent = Math.max(0, state.wallet.totalSpent - Math.abs(e.amount));
         }
-        if (e.type === 'task_reward') {
+        if (e.type === 'task_reward' || e.type === 'pomo_reward') {
           state.wallet.totalEarned = Math.max(0, state.wallet.totalEarned - Math.abs(e.amount));
         }
       });
@@ -2418,7 +2902,7 @@ function statsScreen() {
   for (let i = 6; i >= 0; i--) {
     const d = addDays(new Date(), -i);
     const key = dayKey(d);
-    const total = state.ledger.filter((e) => e.type === 'task_reward' && dayKey(e.ts) === key)
+    const total = state.ledger.filter((e) => (e.type === 'task_reward' || e.type === 'pomo_reward') && dayKey(e.ts) === key)
       .reduce((a, e) => a + e.amount, 0);
     days.push({ label: AR_DAYS_SHORT[d.getDay()], value: total });
   }
@@ -2804,6 +3288,29 @@ function settingsScreen() {
       '<button class="btn btn-ghost btn-sm" data-act="save-name">حفظ الاسم</button>' +
     '</div>' +
 
+    '<div class="card">' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-bell"/></svg> الأصوات</h3>' +
+        '<span class="chip ' + (state.settings.sound ? 'green' : 'outline') + '">' + (state.settings.sound ? 'مفتوحة' : 'مقفولة') + '</span></div>' +
+      '<p class="tiny muted">نقرة خفيفة، رنّة لما تخلّص مهمة، وصوت شراء من المتجر. كلها بتتولد جوه التطبيق وبتشتغل أوفلاين.</p>' +
+      '<button class="switch-row" data-act="toggle-sound" style="margin-top:6px">' +
+        '<span class="mi-ico"><svg class="ico"><use href="#i-' + (state.settings.sound ? 'check' : 'x') + '"/></svg></span>' +
+        '<span class="switch-txt"><b>أصوات التطبيق</b><span>' + (state.settings.sound ? 'شغالة' : 'متقفلة') + '</span></span>' +
+        '<span class="switch ' + (state.settings.sound ? 'on' : '') + '" aria-hidden="true"><i></i></span>' +
+      '</button>' +
+      '<div class="btn-row" style="margin-top:10px;flex-wrap:wrap">' +
+        '<button class="btn btn-ghost btn-sm" data-act="preview-sound" data-id="done">تشيك</button>' +
+        '<button class="btn btn-ghost btn-sm" data-act="preview-sound" data-id="coin">شراء</button>' +
+        '<button class="btn btn-ghost btn-sm" data-act="preview-sound" data-id="tap">نقر</button>' +
+        '<button class="btn btn-ghost btn-sm" data-act="preview-sound" data-id="error">خطأ</button>' +
+      '</div>' +
+    '</div>' +
+
+    '<div class="card">' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-spark"/></svg> الودجات</h3></div>' +
+      '<p class="tiny muted">كروت صغيرة على الرئيسية: بومو، مهام النهاردة، الرصيد، والسلسلة. اختار اللي يظهر منها.</p>' +
+      '<button class="btn btn-ghost btn-block btn-sm" style="margin-top:8px" data-act="widgets">اختار الودجات</button>' +
+    '</div>' +
+
     '<div class="card about">' +
       '<div class="card-head"><h3><svg class="ico"><use href="#i-spark"/></svg> عن إنجاز</h3></div>' +
       '<p class="about-txt">إنجاز تطبيق مهام ومكافآت: تحط قيمة لكل مهمة، تعتمدها لما تخلص، والمكافأة تنزل في محفظتك.</p>' +
@@ -2852,6 +3359,22 @@ function settingsScreen() {
       '، وليست أموالًا قابلة للسحب أو التحويل أو الاستبدال.<br>إنجاز ' + APP.version + '</p>' +
   '</section>';
 }
+
+HANDLERS['toggle-sound'] = function () {
+  let on = true;
+  commit('sound', function () {
+    state.settings.sound = !state.settings.sound;
+    on = state.settings.sound;
+  });
+  if (on) Sound.play('done');
+  toast(on ? 'الأصوات مفتوحة' : 'الأصوات مقفولة', 'info');
+  render();
+};
+
+HANDLERS['preview-sound'] = function (id) {
+  if (!state.settings.sound) { toast('الأصوات مقفولة. افتحها الأول.', 'error'); return; }
+  Sound.play(id || 'tap');
+};
 
 HANDLERS['save-name'] = function () {
   const val = ($('#s-name') || {}).value || '';
@@ -3106,6 +3629,7 @@ function seedDefaults() {
 const SCREENS = {
   home: homeScreen,
   tasks: tasksScreen,
+  pomo: pomoScreen,
   store: storeScreen,
   wallet: walletScreen,
   ledger: ledgerScreen,
@@ -3149,6 +3673,7 @@ async function boot() {
   render();
   persist();
   watchDayBoundary();
+  watchPomo();
 
   wireWelcome();
   maybeWelcome();

@@ -46,6 +46,12 @@
       "short_name": "المحفظة",
       "url": "./index.html#/wallet",
       "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "بومو — جلسة تركيز",
+      "short_name": "Pomo",
+      "url": "./index.html#/pomo",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
     }
   ]
 }
