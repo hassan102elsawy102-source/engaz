@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.6.0',
+  version: '1.6.1',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -170,6 +170,10 @@ const CENTS = 100;
 /* -------------------------------- pomodoro ------------------------------
    25 minutes pays 10 ج.م and the hour is 20 ج.م, so the rate is 20 per hour.
    Kept in piasters like every other amount in the app. */
+
+/* kept outside blankState so migrate() can always restore the default list,
+   even after Object.assign(base, saved) has replaced the nested settings object */
+const DEFAULT_WIDGETS = ['pomo', 'tasks', 'balance', 'streak'];
 
 const POMO = {
   minutes: 25,
@@ -349,7 +353,7 @@ function blankState() {
       seeded: false,
       theme: 'dark',
       sound: true,
-      widgets: ['pomo', 'tasks', 'balance', 'streak']
+      widgets: DEFAULT_WIDGETS.slice()
     },
     pomo: { status: 'idle', endsAt: null, remainingMs: 0, sessionId: null, lastDoneAt: null },
     counters: { ledger: 0, task: 0 }
@@ -368,7 +372,7 @@ function migrate(saved) {
   if (typeof merged.profile.name !== 'string') merged.profile.name = '';
   merged.stats = Object.assign(base.stats, saved.stats || {});
   merged.settings = Object.assign(base.settings, saved.settings || {});
-  if (!Array.isArray(merged.settings.widgets)) merged.settings.widgets = base.settings.widgets.slice();
+  if (!Array.isArray(merged.settings.widgets)) merged.settings.widgets = DEFAULT_WIDGETS.slice();
   if (typeof merged.settings.sound !== 'boolean') merged.settings.sound = true;
   merged.pomo = Object.assign({ status: 'idle', endsAt: null, remainingMs: 0, sessionId: null, lastDoneAt: null }, saved.pomo || {});
   merged.counters = Object.assign(base.counters, saved.counters || {});
