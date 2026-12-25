@@ -376,6 +376,27 @@ ul,ol{margin:0;padding:0;list-style:none}
 }
 .filters button.active{background:var(--red);border-color:transparent;color:#fff}
 
+/* ---------- carried-over tasks + daily log ---------- */
+.chip.carried{
+  background:rgba(169,139,255,.16);color:#c6b4ff;border-color:rgba(169,139,255,.4);
+}
+.task.carried{
+  border-color:rgba(169,139,255,.36);
+  background:linear-gradient(90deg,rgba(169,139,255,.07),transparent 62%),var(--surface);
+  box-shadow:inset -3px 0 0 rgba(169,139,255,.6);
+}
+.task.carried .task-title{color:#f1ecff}
+.hist-day{margin-top:14px}
+.hist-day:first-of-type{margin-top:8px}
+.hist-day-head{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:0 0 6px;border-bottom:1px solid var(--line-soft);
+  font-size:11.5px;font-weight:700;color:var(--text-dim);
+}
+.hist-row{padding:9px 0}
+.hist-ico{background:var(--surface-3);font-size:15px;line-height:1}
+.hist-row .ledger-amt b{color:var(--green)}
+
 /* ---------- store ---------- */
 .store-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media (min-width:640px){.store-grid{grid-template-columns:repeat(3,1fr)}}

@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.4.3',
+  version: '1.5.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -1140,6 +1140,7 @@ function taskRow(task) {
   const prio = priorityOf(task.priority);
   const st = effectiveStatus(task);
   const isDone = task.status === 'approved';
+  const carried = isCarriedTask(task);
   let actions = '';
   if (task.status === 'active') {
     actions += '<button class="mini-btn ok" data-act="complete-task" data-id="' + task.id + '" title="خلصتها" aria-label="تحديد كمكتملة"><svg class="ico"><use href="#i-check"/></svg></button>';
@@ -1150,12 +1151,12 @@ function taskRow(task) {
   }
   actions += '<button class="mini-btn" data-act="edit-task" data-id="' + task.id + '" title="تعديل" aria-label="تعديل"><svg class="ico"><use href="#i-edit"/></svg></button>';
   return '' +
-    '<article class="task ' + (isDone ? 'done ' : '') + (st.id === 'overdue' ? 'overdue' : '') + '">' +
+    '<article class="task ' + (isDone ? 'done ' : '') + (st.id === 'overdue' ? 'overdue ' : '') + (carried ? 'carried' : '') + '">' +
       '<div class="task-main">' +
         '<div class="task-title"><span class="prio" style="background:' + prio.color + '" title="أولوية ' + esc(prio.name) + '"></span>' + esc(task.title) + '</div>' +
         (task.desc ? '<div class="task-desc">' + esc(task.desc) + '</div>' : '') +
         '<div class="task-meta">' +
-          statusChip(task) + dueChip(task) +
+          (carried ? carriedChip(task) : '') + statusChip(task) + dueChip(task) +
           '<span class="chip outline">' + cat.emoji + ' ' + esc(cat.name) + '</span>' +
         '</div>' +
       '</div>' +
@@ -1575,43 +1576,190 @@ HANDLERS['approve-task'] = function (id) {
 };
 HANDLERS['filter-tasks'] = function (id) { taskFilter = id || 'all'; render(); };
 
+/* ------------------------------ day boundary ---------------------------- */
+/*
+   The tasks screen is a daily list:
+     · what was written today — everything, open or finished;
+     · anything from an earlier day that is still open, carried up with a
+       «متأجل» badge so it is obvious it came from a previous day;
+     · what was finished today stays visible today, then drops into the log.
+   Everything finished on an earlier day lives in the سجل card below the list.
+   `todayKey` is the day the screen is on. watchDayBoundary() moves it when the
+   clock passes midnight, so the app rolls over by itself, without a reload.
+*/
+
+let todayKey = dayKey();
+let historyOpen = false;
+let dayWatchTimer = null;
+
+/** the day a task was finished (approved), or null while it is still open */
+function taskDoneDay(t) {
+  if (!t || t.status !== 'approved') return null;
+  return dayKey(t.approvedAt || t.completedAt || t.createdAt);
+}
+
+/** the day a task was written */
+function writtenDay(t) { return dayKey(t.createdAt); }
+
+/** an open task from an earlier day, carried up into today's list */
+function isCarriedTask(t) {
+  return writtenDay(t) !== todayKey && t.status !== 'approved';
+}
+
+/** belongs in today's list: written today, still open, or finished today */
+function isTodayListTask(t) {
+  if (writtenDay(t) === todayKey) return true;
+  if (t.status !== 'approved') return true;
+  return taskDoneDay(t) === todayKey;
+}
+
+/** finished on an earlier day: belongs in the log, not in today's list */
+function isHistoryTask(t) {
+  return t.status === 'approved' && taskDoneDay(t) !== todayKey;
+}
+
+function checkDayBoundary() {
+  const k = dayKey();
+  if (k === todayKey) return false;
+  todayKey = k;
+  historyOpen = false;
+  if (currentRoute === 'tasks' || currentRoute === 'home') render();
+  return true;
+}
+
+function watchDayBoundary() {
+  if (dayWatchTimer) clearInterval(dayWatchTimer);
+  dayWatchTimer = setInterval(checkDayBoundary, 30 * 1000);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) checkDayBoundary();
+  });
+  window.addEventListener('focus', checkDayBoundary);
+}
+
+function carriedChip(task) {
+  const days = Math.max(1, Math.round((startOfDay().getTime() - startOfDay(task.createdAt).getTime()) / 86400000));
+  const from = days === 1 ? 'من إمبارح' : 'من ' + fmtDate(task.createdAt);
+  return '<span class="chip carried" title="مهمة من يوم فات ولسه ماخلصتش">' +
+    '<svg class="ico"><use href="#i-clock"/></svg>متأجل · ' + esc(from) + '</span>';
+}
+
+function historyRow(t) {
+  const cat = categoryOf(t.category);
+  const when = new Date(t.approvedAt || t.completedAt || t.createdAt);
+  const time = pad2(when.getHours()) + ':' + pad2(when.getMinutes());
+  return '' +
+    '<div class="ledger-row hist-row">' +
+      '<div class="ledger-ico neutral hist-ico">' + cat.emoji + '</div>' +
+      '<div class="ledger-main">' +
+        '<strong class="ellipsis">' + esc(t.title) + '</strong>' +
+        '<span>' + esc(cat.name) + ' · ' + time + '</span>' +
+      '</div>' +
+      '<div class="ledger-amt">' +
+        '<b>' + esc(fmtMoney(t.value, { currency: false })) + '</b>' +
+        '<span>' + APP.currency + '</span>' +
+      '</div>' +
+    '</div>';
+}
+
+function historySection(history) {
+  if (!history.length) return '';
+  const groups = {};
+  history.forEach(function (t) {
+    const k = taskDoneDay(t);
+    (groups[k] = groups[k] || []).push(t);
+  });
+  const days = Object.keys(groups).sort().reverse();
+  const shown = historyOpen ? days.slice(0, 60) : days.slice(0, 3);
+
+  const dayBlock = function (k) {
+    const items = groups[k].slice().sort(function (a, b) {
+      return new Date(b.approvedAt || b.completedAt || b.createdAt) - new Date(a.approvedAt || a.completedAt || a.createdAt);
+    });
+    const d = new Date(k + 'T12:00:00');
+    const sum = items.reduce(function (a, t) { return a + t.value; }, 0);
+    return '' +
+      '<div class="hist-day">' +
+        '<div class="hist-day-head">' +
+          '<span>' + esc(AR_DAYS[d.getDay()]) + ' ' + d.getDate() + ' ' + AR_MONTHS[d.getMonth()] + '</span>' +
+          '<span class="tiny muted">' + items.length + ' مهمة · ' + esc(fmtMoney(sum)) + '</span>' +
+        '</div>' +
+        items.map(historyRow).join('') +
+      '</div>';
+  };
+
+  let toggle = '';
+  if (historyOpen && days.length > 3) {
+    toggle = '<button class="btn btn-ghost btn-sm btn-block" data-act="toggle-history" style="margin-top:10px">اطوي السجل</button>';
+  } else if (!historyOpen && days.length > 3) {
+    toggle = '<button class="btn btn-ghost btn-sm btn-block" data-act="toggle-history" style="margin-top:10px">اعرض السجل كله (' + days.length + ' يوم)</button>';
+  }
+
+  return '' +
+    '<div class="card" id="historyCard">' +
+      '<div class="card-head">' +
+        '<h3><svg class="ico"><use href="#i-clock"/></svg> السجل</h3>' +
+        '<span class="chip outline">' + history.length + ' مهمة</span>' +
+      '</div>' +
+      '<p class="tiny muted" style="margin:-6px 0 4px">كل مهمة خلصتها في يوم فات بتتحفظ هنا.</p>' +
+      shown.map(dayBlock).join('') +
+      toggle +
+    '</div>';
+}
+
+HANDLERS['toggle-history'] = function () {
+  historyOpen = !historyOpen;
+  render();
+  const card = $('#historyCard');
+  if (card) window.scrollTo(0, card.getBoundingClientRect().top + window.scrollY - 70);
+};
+
 /* ------------------------------ tasks screen ---------------------------- */
 
 function tasksScreen() {
+  const todayList = state.tasks.filter(isTodayListTask);
+  const history = state.tasks.filter(isHistoryTask);
+
   const counts = {
-    all: state.tasks.length,
-    active: state.tasks.filter((t) => t.status === 'active').length,
-    pending: state.tasks.filter((t) => t.status === 'pending').length,
-    approved: state.tasks.filter((t) => t.status === 'approved').length,
-    overdue: state.tasks.filter(isOverdue).length
+    all: todayList.length,
+    active: todayList.filter((t) => t.status === 'active').length,
+    pending: todayList.filter((t) => t.status === 'pending').length,
+    approved: todayList.filter((t) => t.status === 'approved').length,
+    overdue: todayList.filter(isOverdue).length
   };
-  let list = state.tasks.slice();
+  let list = todayList.slice();
   if (taskFilter === 'active') list = list.filter((t) => t.status === 'active');
   else if (taskFilter === 'pending') list = list.filter((t) => t.status === 'pending');
   else if (taskFilter === 'approved') list = list.filter((t) => t.status === 'approved');
   else if (taskFilter === 'overdue') list = list.filter(isOverdue);
   list.sort(function (a, b) {
+    /* today's own tasks first; the carried-over ones sit below them */
+    const ca = isCarriedTask(a) ? 1 : 0;
+    const cb = isCarriedTask(b) ? 1 : 0;
+    if (ca !== cb) return ca - cb;
     const rank = { active: 0, pending: 1, approved: 2 };
-    const ra = isOverdue(a) ? -1 : rank[a.status];
-    const rb = isOverdue(b) ? -1 : rank[b.status];
+    const score = function (t) { return isOverdue(t) ? -1 : rank[t.status]; };
+    const ra = score(a);
+    const rb = score(b);
     if (ra !== rb) return ra - rb;
     if (a.due && b.due && a.due !== b.due) return a.due.localeCompare(b.due);
     return new Date(b.createdAt) - new Date(a.createdAt);
   });
 
   const filters = [
-    { id: 'all', name: 'الكل', n: counts.all },
+    { id: 'all', name: 'النهاردة', n: counts.all },
     { id: 'active', name: 'قيد التنفيذ', n: counts.active },
     { id: 'pending', name: 'بانتظار الاعتماد', n: counts.pending },
-    { id: 'approved', name: 'معتمدة', n: counts.approved },
+    { id: 'approved', name: 'خلصت النهاردة', n: counts.approved },
     { id: 'overdue', name: 'متأخرة', n: counts.overdue }
   ];
+
+  const now = new Date();
 
   return '' +
   '<section class="screen">' +
     '<div class="between">' +
       '<div><h1 style="font-size:19px;font-weight:800">المهام</h1>' +
-      '<p class="tiny muted">كل مهمة ليها قيمة، والقيمة بتتصرف مرة واحدة بعد الاعتماد.</p></div>' +
+      '<p class="tiny muted">النهاردة · ' + esc(AR_DAYS[now.getDay()]) + ' ' + now.getDate() + ' ' + AR_MONTHS[now.getMonth()] + ' — قايمة النهاردة بس، وكل يوم بتبدأ فاضية.</p></div>' +
       '<button class="btn btn-primary btn-sm" data-act="add-task"><svg class="ico"><use href="#i-plus"/></svg> جديدة</button>' +
     '</div>' +
     '<div class="filters">' +
@@ -1619,16 +1767,13 @@ function tasksScreen() {
     '</div>' +
     (list.length ? '<div class="list">' + list.map(taskRow).join('') + '</div>' :
       '<div class="card"><div class="empty"><svg class="ico"><use href="#i-tasks"/></svg>' +
-        '<strong>' + (taskFilter === 'all' ? 'مفيش مهام لسه' : 'مفيش مهام في الفلتر ده') + '</strong>' +
-        '<p>ابدأ بإضافة مهمة، حدد قيمتها وموعدها، وأول ما تخلّصها اعتمد المكافأة.</p>' +
+        '<strong>' + (taskFilter === 'all' ? 'مفيش مهام النهاردة' : 'مفيش مهام في الفلتر ده') + '</strong>' +
+        '<p>' + (taskFilter === 'all'
+          ? 'اكتب مهام النهاردة، وأي مهمة ماخلصتهاش هتفضل فوق بكرة بعلامة «متأجل».'
+          : 'جرّب فلتر تاني، أو أضف مهمة جديدة.') + '</p>' +
         '<button class="btn btn-primary btn-sm" data-act="add-task" style="margin-top:8px"><svg class="ico"><use href="#i-plus"/></svg> أضف مهمة</button>' +
       '</div></div>') +
-    '<div class="card tight">' +
-      '<div class="row between">' +
-        '<span class="tiny muted">سجل المهام السابقة: ' + counts.approved + ' مهمة معتمدة</span>' +
-        '<button class="link-btn" data-act="filter-tasks" data-id="approved">اعرض السجل<svg class="ico"><use href="#i-back"/></svg></button>' +
-      '</div>' +
-    '</div>' +
+    historySection(history) +
   '</section>';
 }
 /* ==========================================================================
@@ -2367,7 +2512,7 @@ function calendarScreen() {
   const first = new Date(year, month, 1);
   const startOffset = first.getDay(); /* Sunday first, as in Egypt */
   const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const todayKey = dayKey();
+  const todayK = dayKey();
 
   const tasksByDay = {};
   state.tasks.forEach(function (t) {
@@ -2384,7 +2529,7 @@ function calendarScreen() {
     const key = year + '-' + pad2(month + 1) + '-' + pad2(d);
     const has = !!tasksByDay[key];
     const cls = ['cal-day'];
-    if (key === todayKey) cls.push('today');
+    if (key === todayK) cls.push('today');
     if (key === calSelected) cls.push('sel');
     if (has) cls.push('has');
     cells += '<button class="' + cls.join(' ') + '" data-act="cal-select" data-id="' + key + '">' +
@@ -3000,8 +3145,10 @@ async function boot() {
 
   window.addEventListener('hashchange', render);
   if (!location.hash) location.hash = '#/home';
+  todayKey = dayKey();
   render();
   persist();
+  watchDayBoundary();
 
   wireWelcome();
   maybeWelcome();
