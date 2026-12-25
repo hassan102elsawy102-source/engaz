@@ -2508,7 +2508,7 @@ function moreScreen() {
       '<div class="between">' +
         '<div class="row" style="gap:10px">' +
           '<div class="brand-mark" style="width:44px;height:44px;border-radius:14px">' +
-            '<svg viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#ff2d2d"/><path d="M11 9h10v3.2h-6.6v2.6H20v3h-5.6v2.9H21V24H11z" fill="#fff"/></svg></div>' +
+            '<svg viewBox="0 0 512 512"><defs><linearGradient id="bmm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff3d3d"/><stop offset="0.5" stop-color="#dd0000"/><stop offset="1" stop-color="#8f0000"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#bmm)"/><path d="M138.6 309.0 L214.3 412.7 L257.7 371.3 L157.4 291.0 Z" fill="#fff"/><path d="M259.2 411.0 L412.5 193.0 L395.5 179.0 L212.8 373.0 Z" fill="#fff"/><circle cx="148" cy="300" r="13" fill="#fff"/><circle cx="404" cy="186" r="11" fill="#fff"/><circle cx="236" cy="392" r="30" fill="#fff"/><circle cx="386" cy="408" r="24" fill="#ffd9a0"/></svg></div>' +
           '<div><div style="font-size:16px;font-weight:800">' + esc(state.profile.name) + '</div>' +
             '<div class="tiny muted">مستوى ' + lvl.level + ' · ' + esc(lvl.title) + ' · ' + state.stats.xp + ' XP</div></div>' +
         '</div>' +
