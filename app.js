@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.2.1',
+  version: '1.3.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -2851,9 +2851,12 @@ document.addEventListener('keydown', function (e) {
 
 const hadControllerAtBoot = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
 
+let applyingUpdate = false;
+
 function showUpdateNotice(kind) {
   const el = $('#updateBanner');
   if (!el) return;
+  if (applyingUpdate) return; /* we are already reloading into it */
   const title = $('#updateTitle');
   const sub = $('#updateSub');
   const btn = $('#btnUpdateNow');
@@ -2875,11 +2878,47 @@ function hideUpdateNotice() {
 }
 
 function reloadIntoNewVersion() {
+  if (applyingUpdate) return;
+  applyingUpdate = true;
   try {
     persist();
   } catch (e) { /* never block the reload */ }
   hideUpdateNotice();
-  location.reload();
+  showUpdatingState();
+
+  /* Reload only once the new worker actually controls this page, so the reload
+     is served from the new cache. The timeout is a safety net: a reload always
+     wins over a notice that never goes away. */
+  let reloaded = false;
+  const go = function () {
+    if (reloaded) return;
+    reloaded = true;
+    location.reload();
+  };
+  if (navigator.serviceWorker) {
+    navigator.serviceWorker.addEventListener('controllerchange', go);
+    navigator.serviceWorker.getRegistration().then(function (reg) {
+      if (!reg) return go();
+      if (reg.waiting) {
+        reg.waiting.postMessage('skip-waiting');
+      } else if (navigator.serviceWorker.controller) {
+        go();
+      } else {
+        reg.update().catch(function () {}).then(go);
+      }
+    }).catch(go);
+  }
+  setTimeout(go, 2000);
+}
+
+/* a quiet "بيحدّث…" line instead of a dead-looking button */
+function showUpdatingState() {
+  const btn = $('#btnUpdateNow');
+  const sub = $('#updateSub');
+  const backup = $('#btnUpdateBackup');
+  if (sub) sub.textContent = 'بنفتح النسخة الجديدة… بياناتك محفوظة.';
+  if (btn) { btn.disabled = true; btn.textContent = 'بيحدّث…'; }
+  if (backup) backup.disabled = true;
 }
 
 if ('serviceWorker' in navigator) {

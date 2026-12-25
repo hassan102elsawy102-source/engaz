@@ -2,7 +2,7 @@
    Caches the app shell so the app opens and works offline.
    Bump CACHE_VERSION whenever the shell files change. */
 
-const CACHE_VERSION = 'engaz-v1.2.1';
+const CACHE_VERSION = 'engaz-v1.3.0';
 const SHELL = [
   './',
   './index.html',
@@ -17,7 +17,11 @@ const SHELL = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_VERSION).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting())
+    caches.open(CACHE_VERSION)
+      /* cache:'reload' bypasses the browser's HTTP cache, so a deploy is never
+         precached from a copy the page downloaded minutes ago. */
+      .then((cache) => cache.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' }))))
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -50,17 +54,22 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  /* Static assets: cache first, then network (and cache what we fetch). */
+  /* Static assets: cache first, refreshed in the background so a stale copy
+     can never stick around after a deploy. */
+  const refresh = () => fetch(new Request(req, { cache: 'reload' })).then((res) => {
+    if (res && res.status === 200 && res.type === 'basic') {
+      const copy = res.clone();
+      caches.open(CACHE_VERSION).then((cache) => cache.put(req, copy)).catch(() => {});
+    }
+    return res;
+  });
   event.respondWith(
     caches.match(req).then((hit) => {
-      if (hit) return hit;
-      return fetch(req).then((res) => {
-        if (res && res.status === 200 && res.type === 'basic') {
-          const copy = res.clone();
-          caches.open(CACHE_VERSION).then((cache) => cache.put(req, copy)).catch(() => {});
-        }
-        return res;
-      }).catch(() => hit);
+      if (hit) {
+        event.waitUntil(refresh().catch(() => {}));
+        return hit;
+      }
+      return refresh().catch(() => hit);
     })
   );
 });
