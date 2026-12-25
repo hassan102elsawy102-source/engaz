@@ -1,0 +1,51 @@
+{
+  "name": "إنجاز — Engaz",
+  "short_name": "إنجاز",
+  "description": "نظام مهام مدفوعة ومحفظة داخلية ومكافآت. أنجز مهامك واكسب رصيدك واستمتع بمكافآتك.",
+  "id": "/engaz/",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui", "browser"],
+  "orientation": "portrait-primary",
+  "dir": "rtl",
+  "lang": "ar",
+  "background_color": "#0b0b0d",
+  "theme_color": "#0f0f0f",
+  "categories": ["productivity", "finance", "lifestyle"],
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "مهمة جديدة",
+      "short_name": "مهمة",
+      "url": "./index.html#/tasks",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "المحفظة",
+      "short_name": "المحفظة",
+      "url": "./index.html#/wallet",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}
