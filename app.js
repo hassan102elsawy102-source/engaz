@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.14.0',
+  version: '1.15.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -193,8 +193,8 @@ const POMO = {
 };
 
 /* ------------------------------ end-of-session voice ---------------------
-   Ten short Egyptian-Arabic clips, warm and encouraging, three of them ending
-   in a deep laugh. They are plain mp3 files in assets/voice (mono, 24 kHz) and
+   Ten short Egyptian-Arabic clips in a young man's voice, warm and encouraging,
+   three of them ending in a big laugh. They are plain mp3 files in assets/voice (mono, 24 kHz) and
    are cached with the app shell, so they play offline. One plays when a Pomo
    session runs out, at random and never the same one twice in a row — unless he
    has picked a file from his own device, which plays instead. */
