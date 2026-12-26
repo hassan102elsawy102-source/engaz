@@ -802,3 +802,18 @@ ul,ol{margin:0;padding:0;list-style:none}
 }
 .switch.on{background:var(--red-soft);border-color:rgba(255,45,45,.4)}
 .switch.on i{transform:translateX(-18px);background:var(--red)}
+
+/* ---------- the end-of-session voice, inside the sounds card ---------- */
+.voice-block{margin-top:14px;padding-top:14px;border-top:1px solid var(--line-soft)}
+.voice-file{
+  display:flex;align-items:center;gap:10px;margin-top:10px;padding:10px 12px;
+  background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-sm);
+}
+.voice-file.active{border-color:rgba(255,45,45,.4);background:var(--red-soft)}
+.voice-file-ico{
+  width:34px;height:34px;flex:0 0 auto;display:grid;place-items:center;
+  border-radius:10px;background:var(--surface-3);color:var(--red);
+}
+.voice-file-ico .ico{width:17px;height:17px}
+.voice-file-txt{min-width:0;display:flex;flex-direction:column;gap:1px}
+.voice-file-txt b{display:block}

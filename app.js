@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.7.0',
+  version: '1.8.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -186,6 +186,29 @@ const POMO = {
   presets: [5, 15, 25, 45, 60, 120]
 };
 
+/* ------------------------------ end-of-session voice ---------------------
+   Ten short Egyptian-Arabic clips, warm and encouraging, three of them ending
+   in a deep laugh. They are plain mp3 files in assets/voice (mono, 24 kHz) and
+   are cached with the app shell, so they play offline. One plays when a Pomo
+   session runs out, at random and never the same one twice in a row — unless he
+   has picked a file from his own device, which plays instead. */
+
+const VOICE = {
+  clips: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(function (n) {
+    return { id: 'v' + n, src: 'assets/voice/line-' + n + '.mp3' };
+  }),
+  storeKey: 'voice-file',              /* the chosen device file, in IndexedDB */
+  maxBytes: 25 * 1024 * 1024
+};
+
+/** 1.2 م.ب — a size he can read at a glance */
+function fmtFileSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return n + ' بايت';
+  if (n < 1024 * 1024) return Math.round(n / 1024) + ' ك.ب';
+  return (n / (1024 * 1024)).toFixed(1) + ' م.ب';
+}
+
 /** what one session of this length pays, in piasters (20 ج.م per hour) */
 function pomoPayFor(minutes) {
   const m = clamp(Math.round(Number(minutes) || 0), 0, POMO.maxMinutes);
@@ -330,7 +353,12 @@ const EngazStorage = (function () {
     },
     load() { return adapter.load(); },
     save(state) { return adapter.save(state); },
-    clear() { return adapter.clear ? adapter.clear() : Promise.resolve(); }
+    clear() { return adapter.clear ? adapter.clear() : Promise.resolve(); },
+    /* binary files (his own voice clip) never go through the JSON state
+       snapshot: they sit under their own key, so saving stays small and fast */
+    getBlob(key) { return idb.get(key); },
+    setBlob(key, blob) { return idb.set(key, blob); },
+    delBlob(key) { return idb.del(key); }
   };
 })();
 
@@ -362,6 +390,10 @@ function blankState() {
       seeded: false,
       theme: 'dark',
       sound: true,
+      voice: true,                  /* the end-of-session voice clips */
+      voiceSource: 'builtin',       /* 'builtin' = the ten clips, 'custom' = his file */
+      lastVoiceId: null,            /* so the same clip never plays twice in a row */
+      customVoice: null,            /* { name, size, type, addedAt } — the file itself is in IndexedDB */
       widgets: DEFAULT_WIDGETS.slice(),
       pomoMinutes: POMO.defaultMinutes
     },
@@ -385,6 +417,11 @@ function migrate(saved) {
   merged.settings = Object.assign(base.settings, saved.settings || {});
   if (!Array.isArray(merged.settings.widgets)) merged.settings.widgets = DEFAULT_WIDGETS.slice();
   if (typeof merged.settings.sound !== 'boolean') merged.settings.sound = true;
+  if (typeof merged.settings.voice !== 'boolean') merged.settings.voice = true;
+  if (typeof merged.settings.lastVoiceId !== 'string') merged.settings.lastVoiceId = null;
+  if (!merged.settings.customVoice || typeof merged.settings.customVoice !== 'object') merged.settings.customVoice = null;
+  /* no file saved means the built-in clips, whatever the old state said */
+  merged.settings.voiceSource = (merged.settings.voiceSource === 'custom' && merged.settings.customVoice) ? 'custom' : 'builtin';
   /* the chosen session length lives in settings, so the tab and the widget
      always agree on it and it survives a reload */
   const pm = Math.round(Number(merged.settings.pomoMinutes));
@@ -1107,6 +1144,149 @@ const Sound = (function () {
   window.addEventListener(evt, function () { Sound.unlock(); }, { once: true, passive: true });
 });
 
+/* -------------------------- the voice at the end of a session -------------
+   Its own switch, separate from the UI cues above: he can mute the taps and
+   keep the voice, or the other way round (state.settings.voice).
+
+   Built-in clips are plain mp3s in assets/voice, played through one reused
+   <audio> element so nothing stacks up. His own file — a voice note or a track
+   from the device — is read once into IndexedDB (EngazStorage.setBlob), kept on
+   this device only, never uploaded, and plays instead of the ten when
+   voiceSource is 'custom'.
+*/
+
+const Voice = (function () {
+  let audio = null;
+  let customUrl = null;      /* object URL for his file, built once */
+  let loading = null;        /* the in-flight read, so it is never read twice */
+  let timer = null;
+
+  function el() {
+    if (!audio) {
+      audio = new Audio();
+      audio.preload = 'auto';
+      audio.setAttribute('playsinline', '');
+    }
+    return audio;
+  }
+
+  function settings() { return (state && state.settings) || {}; }
+  function enabled() { return settings().voice !== false; }
+  function hasCustom() { return !!settings().customVoice; }
+  function usingCustom() { return enabled() && hasCustom() && settings().voiceSource === 'custom'; }
+
+  function dropCustom() {
+    if (customUrl) { try { URL.revokeObjectURL(customUrl); } catch (e) {} }
+    customUrl = null;
+  }
+
+  /** read his file once, so the end of a session plays it with no delay */
+  function warm() {
+    if (!hasCustom()) { dropCustom(); return Promise.resolve(null); }
+    if (customUrl) return Promise.resolve(customUrl);
+    if (loading) return loading;
+    loading = EngazStorage.getBlob(VOICE.storeKey).then(function (blob) {
+      loading = null;
+      if (!blob) return null;
+      dropCustom();
+      customUrl = URL.createObjectURL(blob);
+      return customUrl;
+    }).catch(function (err) {
+      loading = null;
+      console.warn('[Engaz] the chosen voice file could not be read', err);
+      return null;
+    });
+    return loading;
+  }
+
+  /** a clip at random, never the same one twice in a row */
+  function pick() {
+    const last = settings().lastVoiceId;
+    const pool = VOICE.clips.filter(function (c) { return c.id !== last; });
+    const list = pool.length ? pool : VOICE.clips;
+    return list[Math.floor(Math.random() * list.length)];
+  }
+
+  function playSrc(src) {
+    const a = el();
+    try { a.pause(); a.currentTime = 0; } catch (e) {}
+    a.src = src;
+    const p = a.play();
+    if (p && p.catch) p.catch(function (err) { console.warn('[Engaz] the voice clip did not start', err); });
+  }
+
+  function playBuiltin() {
+    const clip = pick();
+    try { commit('voice-clip', function () { state.settings.lastVoiceId = clip.id; }); } catch (e) {}
+    playSrc(clip.src);
+    return clip.id;
+  }
+
+  function playCustom() {
+    if (customUrl) { playSrc(customUrl); return; }
+    warm().then(function (url) {
+      if (url) playSrc(url);
+      else playBuiltin();   /* the file is gone: the ten still work */
+    });
+  }
+
+  /** what a finished session plays: his file if he chose one, else a fresh clip */
+  function playSessionEnd(delayMs) {
+    if (!enabled()) return null;
+    if (timer) { clearTimeout(timer); timer = null; }
+    const start = function () {
+      timer = null;
+      if (!enabled()) return;
+      if (usingCustom()) playCustom();
+      else playBuiltin();
+    };
+    if (delayMs > 0) timer = setTimeout(start, delayMs);
+    else start();
+    return usingCustom() ? 'custom' : 'builtin';
+  }
+
+  function stop() {
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (audio) { try { audio.pause(); } catch (e) {} }
+  }
+
+  return {
+    warm: warm, stop: stop,
+    playSessionEnd: playSessionEnd, playBuiltin: playBuiltin, playCustom: playCustom,
+    enabled: enabled, hasCustom: hasCustom, usingCustom: usingCustom, dropCustom: dropCustom
+  };
+})();
+
+/** his own file, from the device: checked, stored locally, then made the one that plays */
+async function saveCustomVoice(file) {
+  if (!file) return;
+  const looksAudio = (file.type && file.type.indexOf('audio/') === 0) ||
+    /\.(mp3|m4a|aac|wav|ogg|oga|opus|webm|flac|amr|3gp|mp4|caf|aiff?)$/i.test(file.name || '');
+  if (!looksAudio) { toast('الملف ده مش ملف صوت', 'error'); return; }
+  if (file.size > VOICE.maxBytes) { toast('الملف كبير — اختار ملف أقل من ٢٥ ميجا', 'error'); return; }
+  try {
+    await EngazStorage.setBlob(VOICE.storeKey, file);
+  } catch (err) {
+    console.error('[Engaz] could not store the chosen voice file', err);
+    toast('مش قادر أحفظ الملف على الجهاز', 'error');
+    return;
+  }
+  commit('voice-file', function () {
+    state.settings.customVoice = {
+      name: String(file.name || 'صوت من الجهاز').slice(0, 80),
+      size: file.size || 0,
+      type: file.type || '',
+      addedAt: new Date().toISOString()
+    };
+    state.settings.voiceSource = 'custom';
+    state.settings.voice = true;   /* picking a file means he wants to hear it */
+  });
+  Voice.dropCustom();
+  Voice.warm();
+  toast('اتحفظ ملفك على الجهاز — هيشتغل آخر كل جلسة', 'success');
+  render();
+}
+
 /* --------------------------------- toast -------------------------------- */
 
 const TOAST_ICONS = { success: 'i-check', error: 'i-x', info: 'i-bell' };
@@ -1663,6 +1843,13 @@ document.addEventListener('input', function (ev) {
   if (!ev.target || ev.target.id !== 'pomoRange') return;
   pomoLengthPreview(Number(ev.target.value));
 });
+/* his own voice file, picked from the device */
+document.addEventListener('change', function (ev) {
+  if (!ev.target || ev.target.id !== 'voiceFileInput') return;
+  const file = ev.target.files && ev.target.files[0];
+  ev.target.value = '';
+  if (file) saveCustomVoice(file);
+});
 document.addEventListener('change', function (ev) {
   if (!ev.target || ev.target.id !== 'pomoRange') return;
   const next = clamp(Math.round(Number(ev.target.value)), POMO.minMinutes, POMO.maxMinutes);
@@ -2108,6 +2295,8 @@ function pomoFinish() {
   if (paid) {
     Sound.play('pomo');
     toast('خلصت ' + minutes + ' دقيقة تركيز! +' + fmtMoney(paid) + ' في الرصيد', 'success');
+    /* the chime rings first, then the voice clip, so the two do not talk over each other */
+    Voice.playSessionEnd(700);
   }
   if (currentRoute === 'pomo' || currentRoute === 'home') render();
 }
@@ -2258,6 +2447,7 @@ function pomoScreen() {
 
 HANDLERS['pomo-start'] = function () {
   try {
+    Voice.stop();   /* a clip from the last session does not talk over the new one */
     pomoStart();
     Sound.play('tap');
     toast('يلا بينا، ' + pomoSessionMinutes() + ' دقيقة تركيز', 'info');
@@ -3420,6 +3610,47 @@ function moreScreen() {
 
 function settingsScreen() {
   const standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  const voiceOn = state.settings.voice !== false;
+  const own = state.settings.customVoice;
+  const ownActive = !!own && state.settings.voiceSource === 'custom';
+  const bothOn = state.settings.sound && voiceOn;
+  const bothOff = !state.settings.sound && !voiceOn;
+  const voiceBlock = '' +
+    '<div class="voice-block">' +
+      '<div class="between">' +
+        '<b class="sm">أصوات البومو</b>' +
+        '<span class="chip ' + (voiceOn ? 'green' : 'outline') + '">' + (voiceOn ? 'شغال' : 'مقفول') + '</span>' +
+      '</div>' +
+      '<p class="tiny muted" style="margin:4px 0 0">لما جلسة تخلص بيشتغل كليب عشوائي من العشرة — ومفيش جملة بتتكرر ورا بعضها.</p>' +
+      '<button class="switch-row" data-act="toggle-voice" style="margin-top:6px">' +
+        '<span class="mi-ico"><svg class="ico"><use href="#i-' + (voiceOn ? 'check' : 'x') + '"/></svg></span>' +
+        '<span class="switch-txt"><b>صوت نهاية الجلسة</b><span>' + (voiceOn ? 'شغال' : 'متقفل') + '</span></span>' +
+        '<span class="switch ' + (voiceOn ? 'on' : '') + '" aria-hidden="true"><i></i></span>' +
+      '</button>' +
+      '<div class="btn-row" style="margin-top:8px;flex-wrap:wrap">' +
+        '<button class="btn btn-ghost btn-sm" data-act="preview-voice"><svg class="ico"><use href="#i-voice"/></svg> اسمع كليب</button>' +
+        (own ? '<button class="btn btn-ghost btn-sm" data-act="play-custom-voice"><svg class="ico"><use href="#i-voice"/></svg> اسمع ملفك</button>' : '') +
+      '</div>' +
+      (own
+        ? '<div class="voice-file' + (ownActive ? ' active' : '') + '">' +
+            '<span class="voice-file-ico"><svg class="ico"><use href="#i-voice"/></svg></span>' +
+            '<div class="voice-file-txt">' +
+              '<b class="sm ellipsis">' + esc(own.name) + '</b>' +
+              '<span class="tiny muted">' + fmtFileSize(own.size) + ' · ' + (ownActive ? 'بيشتغل آخر كل جلسة' : 'محفوظ على الجهاز، مش شغال') + '</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="btn-row" style="margin-top:8px;flex-wrap:wrap">' +
+            (ownActive
+              ? '<button class="btn btn-ghost btn-sm" data-act="use-builtin-voice">رجّع الأصوات الجاهزة</button>'
+              : '<button class="btn btn-primary btn-sm" data-act="use-custom-voice">استخدم ملفي</button>') +
+            '<button class="btn btn-ghost btn-sm" data-act="remove-custom-voice">امسح الملف</button>' +
+          '</div>'
+        : '') +
+      '<button class="btn btn-ghost btn-block btn-sm" style="margin-top:8px" data-act="pick-voice-file">' +
+        '<svg class="ico"><use href="#i-voice"/></svg> ' + (own ? 'غيّر الملف من جهازك' : 'اختار صوت من جهازك') + '</button>' +
+      '<input type="file" id="voiceFileInput" accept="audio/*" hidden>' +
+      '<p class="tiny muted" style="margin-top:8px">الملف بيفضل على جهازك بس — مش بيترفع على أي سيرفر.</p>' +
+    '</div>';
   return '' +
   '<section class="screen">' +
     '<div><h1 style="font-size:19px;font-weight:800">الإعدادات</h1>' +
@@ -3434,7 +3665,7 @@ function settingsScreen() {
 
     '<div class="card">' +
       '<div class="card-head"><h3><svg class="ico"><use href="#i-bell"/></svg> الأصوات</h3>' +
-        '<span class="chip ' + (state.settings.sound ? 'green' : 'outline') + '">' + (state.settings.sound ? 'مفتوحة' : 'مقفولة') + '</span></div>' +
+        '<span class="chip ' + (bothOn ? 'green' : 'outline') + '">' + (bothOn ? 'الكل شغال' : (bothOff ? 'الكل مقفول' : 'جزئي')) + '</span></div>' +
       '<p class="tiny muted">نقرة خفيفة، رنّة لما تخلّص مهمة، وصوت شراء من المتجر. كلها بتتولد جوه التطبيق وبتشتغل أوفلاين.</p>' +
       '<button class="switch-row" data-act="toggle-sound" style="margin-top:6px">' +
         '<span class="mi-ico"><svg class="ico"><use href="#i-' + (state.settings.sound ? 'check' : 'x') + '"/></svg></span>' +
@@ -3447,6 +3678,7 @@ function settingsScreen() {
         '<button class="btn btn-ghost btn-sm" data-act="preview-sound" data-id="tap">نقر</button>' +
         '<button class="btn btn-ghost btn-sm" data-act="preview-sound" data-id="error">خطأ</button>' +
       '</div>' +
+      voiceBlock +
     '</div>' +
 
     '<div class="card">' +
@@ -3518,6 +3750,69 @@ HANDLERS['toggle-sound'] = function () {
 HANDLERS['preview-sound'] = function (id) {
   if (!state.settings.sound) { toast('الأصوات مقفولة. افتحها الأول.', 'error'); return; }
   Sound.play(id || 'tap');
+};
+
+HANDLERS['toggle-voice'] = function () {
+  let on = true;
+  commit('voice-switch', function () {
+    state.settings.voice = !state.settings.voice;
+    on = state.settings.voice;
+  });
+  if (on) Sound.play('done');
+  toast(on ? 'صوت نهاية الجلسة مفتوح' : 'صوت نهاية الجلسة مقفول', 'info');
+  render();
+};
+
+HANDLERS['preview-voice'] = function () {
+  if (!Voice.enabled()) { toast('صوت نهاية الجلسة مقفول. افتحه الأول.', 'error'); return; }
+  Voice.playBuiltin();
+};
+
+HANDLERS['play-custom-voice'] = function () {
+  if (!Voice.hasCustom()) { toast('مفيش ملف محفوظ على الجهاز', 'error'); return; }
+  if (!Voice.enabled()) { toast('صوت نهاية الجلسة مقفول. افتحه الأول.', 'error'); return; }
+  Voice.playCustom();
+};
+
+HANDLERS['pick-voice-file'] = function () {
+  const input = $('#voiceFileInput');
+  if (input) input.click();
+};
+
+HANDLERS['use-custom-voice'] = function () {
+  if (!Voice.hasCustom()) return;
+  commit('voice-source', function () {
+    state.settings.voiceSource = 'custom';
+    state.settings.voice = true;
+  });
+  Voice.warm();
+  toast('هيشتغل ملفك آخر كل جلسة', 'success');
+  render();
+};
+
+HANDLERS['use-builtin-voice'] = function () {
+  commit('voice-source', function () { state.settings.voiceSource = 'builtin'; });
+  toast('رجعت للأصوات الجاهزة العشرة', 'info');
+  render();
+};
+
+HANDLERS['remove-custom-voice'] = function () {
+  confirmDialog({
+    title: 'تمسح ملف الصوت؟',
+    message: 'الملف هيتشال من الجهاز، وهترجع للأصوات الجاهزة العشرة.',
+    confirmText: 'امسح',
+    danger: true
+  }).then(function (ok) {
+    if (!ok) return;
+    commit('voice-file-remove', function () {
+      state.settings.customVoice = null;
+      state.settings.voiceSource = 'builtin';
+    });
+    Voice.dropCustom();
+    EngazStorage.delBlob(VOICE.storeKey).catch(function () {});
+    toast('اتمسح الملف', 'success');
+    render();
+  });
 };
 
 HANDLERS['save-name'] = function () {
@@ -3818,6 +4113,7 @@ async function boot() {
   persist();
   watchDayBoundary();
   watchPomo();
+  Voice.warm();   /* his own clip, ready before the first session ends */
 
   wireWelcome();
   maybeWelcome();
