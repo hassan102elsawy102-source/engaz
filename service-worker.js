@@ -16,17 +16,6 @@ const SHELL = [
   './fonts/noto-naskh-arabic.woff2',
   './fonts/aref-ruqaa-arabic.woff2',
   './fonts/playpen-arabic.woff2',
-  /* the ten end-of-session voice clips, cached so they play offline */
-  './assets/voice/line-1.mp3',
-  './assets/voice/line-2.mp3',
-  './assets/voice/line-3.mp3',
-  './assets/voice/line-4.mp3',
-  './assets/voice/line-5.mp3',
-  './assets/voice/line-6.mp3',
-  './assets/voice/line-7.mp3',
-  './assets/voice/line-8.mp3',
-  './assets/voice/line-9.mp3',
-  './assets/voice/line-10.mp3',
   /* his photos, one behind the countdown each time the focus screen opens */
   './assets/photos/photo-1.jpg',
   './assets/photos/photo-2.jpg',
