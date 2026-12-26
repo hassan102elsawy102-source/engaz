@@ -9,8 +9,8 @@
   "display_override": ["standalone", "minimal-ui", "browser"],
   "dir": "rtl",
   "lang": "ar",
-  "background_color": "#0b0b0d",
-  "theme_color": "#0f0f0f",
+  "background_color": "#f7eee0",
+  "theme_color": "#f7eee0",
   "categories": ["productivity", "finance", "lifestyle"],
   "prefer_related_applications": false,
   "icons": [

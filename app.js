@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.11.0',
+  version: '1.12.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -29,9 +29,9 @@ const CATEGORIES = [
 ];
 
 const PRIORITIES = [
-  { id: 'low',    name: 'منخفضة', color: '#5b9dff', weight: 1 },
-  { id: 'medium', name: 'متوسطة', color: '#f5b942', weight: 2 },
-  { id: 'high',   name: 'عالية',  color: '#ff7a7a', weight: 3 }
+  { id: 'low',    name: 'منخفضة', color: '#3f6589', weight: 1 },
+  { id: 'medium', name: 'متوسطة', color: '#a97516', weight: 2 },
+  { id: 'high',   name: 'عالية',  color: '#b0452f', weight: 3 }
 ];
 
 const PRODUCT_CATEGORIES = [
@@ -388,7 +388,7 @@ function blankState() {
       installDismissed: false,
       welcomed: false,
       seeded: false,
-      theme: 'dark',
+      theme: 'cream',
       sound: true,
       voice: true,                  /* the end-of-session voice clips */
       voiceSource: 'builtin',       /* 'builtin' = the ten clips, 'custom' = his file */
@@ -1891,7 +1891,7 @@ function homeScreen() {
         '<div class="balance-value">' + esc(fmtMoney(state.wallet.balance, { currency: false })) + ' <span class="cur">' + APP.currency + '</span></div>' +
         '<div class="balance-meta">' +
           '<div><span>إجمالي المكتسب</span><b style="color:var(--green)">' + esc(fmtMoney(state.wallet.totalEarned)) + '</b></div>' +
-          '<div><span>إجمالي المشتريات</span><b style="color:#ff9a9a">' + esc(fmtMoney(state.wallet.totalSpent)) + '</b></div>' +
+          '<div><span>إجمالي المشتريات</span><b style="color:var(--danger)">' + esc(fmtMoney(state.wallet.totalSpent)) + '</b></div>' +
           '<div><span>مدخر</span><b style="color:var(--amber)">' + esc(fmtMoney(state.wallet.totalSaved)) + '</b></div>' +
         '</div>' +
       '</div>' +
@@ -3225,10 +3225,10 @@ function walletScreen() {
         '<div class="balance-value">' + esc(fmtMoney(state.wallet.balance, { currency: false })) + ' <span class="cur">' + APP.currency + '</span></div>' +
       '</div>' +
       '<div class="tiles" style="margin-top:14px;grid-template-columns:1fr 1fr">' +
-        '<div class="tile" style="background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.08)"><span>إجمالي المكافآت</span><b style="color:var(--green);font-size:16px">' + esc(fmtMoney(rewards)) + '</b></div>' +
-        '<div class="tile" style="background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.08)"><span>إجمالي المشتريات</span><b style="color:#ff9a9a;font-size:16px">' + esc(fmtMoney(spent)) + '</b></div>' +
-        '<div class="tile" style="background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.08)"><span>مدخر في الأهداف</span><b style="color:var(--amber);font-size:16px">' + esc(fmtMoney(saved)) + '</b></div>' +
-        '<div class="tile" style="background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.08)"><span>طلبات تحويل مسجلة</span><b style="font-size:16px">' + transfers + '</b></div>' +
+        '<div class="tile" style="background:#fffaf2;border-color:rgba(106,66,34,.26)"><span>إجمالي المكافآت</span><b style="color:var(--green);font-size:16px">' + esc(fmtMoney(rewards)) + '</b></div>' +
+        '<div class="tile" style="background:#fffaf2;border-color:rgba(106,66,34,.26)"><span>إجمالي المشتريات</span><b style="color:var(--danger);font-size:16px">' + esc(fmtMoney(spent)) + '</b></div>' +
+        '<div class="tile" style="background:#fffaf2;border-color:rgba(106,66,34,.26)"><span>مدخر في الأهداف</span><b style="color:var(--amber);font-size:16px">' + esc(fmtMoney(saved)) + '</b></div>' +
+        '<div class="tile" style="background:#fffaf2;border-color:rgba(106,66,34,.26)"><span>طلبات تحويل مسجلة</span><b style="font-size:16px">' + transfers + '</b></div>' +
       '</div>' +
     '</div>' +
 
@@ -3594,9 +3594,9 @@ function barChartSvg(series, opts) {
   });
   return '<svg class="chart" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="' + esc(o.label || 'رسم بياني') + '">' +
     '<defs><linearGradient id="gBar" x1="0" y1="0" x2="0" y2="1">' +
-    '<stop offset="0" stop-color="#ff5a5a"/><stop offset="1" stop-color="#c50000"/></linearGradient>' +
+    '<stop offset="0" stop-color="#a9702f"/><stop offset="1" stop-color="#6a4222"/></linearGradient>' +
     '<linearGradient id="gArea" x1="0" y1="0" x2="0" y2="1">' +
-    '<stop offset="0" stop-color="rgba(255,45,45,.35)"/><stop offset="1" stop-color="rgba(255,45,45,0)"/></linearGradient></defs>' +
+    '<stop offset="0" stop-color="rgba(138,90,48,.32)"/><stop offset="1" stop-color="rgba(138,90,48,0)"/></linearGradient></defs>' +
     '<line class="grid-line" x1="' + pad + '" y1="' + (h - bottom) + '" x2="' + (w - pad) + '" y2="' + (h - bottom) + '"></line>' +
     bars + '</svg>';
 }
@@ -3615,7 +3615,7 @@ function lineChartSvg(series) {
   });
   const line = pts.map((p, i) => (i === 0 ? 'M' : 'L') + p.x.toFixed(1) + ' ' + p.y.toFixed(1)).join(' ');
   const area = line + ' L' + pts[pts.length - 1].x.toFixed(1) + ' ' + (h - 20) + ' L' + pts[0].x.toFixed(1) + ' ' + (h - 20) + ' Z';
-  const dots = pts.map((p) => '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="2.6" fill="#ff2d2d"></circle>').join('');
+  const dots = pts.map((p) => '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="2.6" fill="#8a5a30"></circle>').join('');
   const labels = pts.filter((p, i) => i % 2 === 0 || i === pts.length - 1)
     .map((p) => '<text class="lbl" x="' + p.x.toFixed(1) + '" y="' + (h - 4) + '" text-anchor="middle">' + esc(p.label) + '</text>').join('');
   return '<svg class="chart" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="تطور الرصيد">' +
@@ -3897,8 +3897,8 @@ function achievementsScreen() {
       '<div class="hero-xp"><div class="xp-head"><span dir="ltr">' + lvl.into + ' / ' + lvl.need + '</span><span>للمستوى ' + (lvl.level + 1) + '</span></div>' +
         '<div class="progress"><i style="width:' + lvl.pct + '%"></i></div></div>' +
       '<div class="tiles" style="margin-top:12px;grid-template-columns:1fr 1fr">' +
-        '<div class="tile" style="background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.08)"><span>سلسلة حالية</span><b style="font-size:16px">' + state.stats.streak + ' يوم</b></div>' +
-        '<div class="tile" style="background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.08)"><span>أطول سلسلة</span><b style="font-size:16px">' + state.stats.bestStreak + ' يوم</b></div>' +
+        '<div class="tile" style="background:#fffaf2;border-color:rgba(106,66,34,.26)"><span>سلسلة حالية</span><b style="font-size:16px">' + state.stats.streak + ' يوم</b></div>' +
+        '<div class="tile" style="background:#fffaf2;border-color:rgba(106,66,34,.26)"><span>أطول سلسلة</span><b style="font-size:16px">' + state.stats.bestStreak + ' يوم</b></div>' +
       '</div>' +
     '</div>' +
 
@@ -3988,7 +3988,7 @@ function moreScreen() {
       '<div class="between">' +
         '<div class="row" style="gap:10px">' +
           '<div class="brand-mark" style="width:44px;height:44px;border-radius:14px">' +
-            '<svg viewBox="0 0 512 512"><defs><linearGradient id="bmm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff3d3d"/><stop offset="0.5" stop-color="#dd0000"/><stop offset="1" stop-color="#8f0000"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#bmm)"/><path d="M138.6 309.0 L214.3 412.7 L257.7 371.3 L157.4 291.0 Z" fill="#fff"/><path d="M259.2 411.0 L412.5 193.0 L395.5 179.0 L212.8 373.0 Z" fill="#fff"/><circle cx="148" cy="300" r="13" fill="#fff"/><circle cx="404" cy="186" r="11" fill="#fff"/><circle cx="236" cy="392" r="30" fill="#fff"/><circle cx="386" cy="408" r="24" fill="#ffd9a0"/></svg></div>' +
+            '<svg viewBox="0 0 512 512"><defs><linearGradient id="bmm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a8702f"/><stop offset="0.5" stop-color="#7d4d26"/><stop offset="1" stop-color="#523116"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#bmm)"/><path d="M138.6 309.0 L214.3 412.7 L257.7 371.3 L157.4 291.0 Z" fill="#fff"/><path d="M259.2 411.0 L412.5 193.0 L395.5 179.0 L212.8 373.0 Z" fill="#fff"/><circle cx="148" cy="300" r="13" fill="#fff"/><circle cx="404" cy="186" r="11" fill="#fff"/><circle cx="236" cy="392" r="30" fill="#fff"/><circle cx="386" cy="408" r="24" fill="#f0cd93"/></svg></div>' +
           '<div><div style="font-size:16px;font-weight:800">' + esc(state.profile.name || 'صاحبي') + '</div>' +
             '<div class="tiny muted">مستوى ' + lvl.level + ' · ' + esc(lvl.title) + ' · ' + state.stats.xp + ' XP</div></div>' +
         '</div>' +
