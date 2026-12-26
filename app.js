@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.8.0',
+  version: '1.9.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -1532,6 +1532,7 @@ function render() {
   currentParam = parsed.param;
   const view = $('#view');
   const scrollY = window.scrollY;
+  view.dataset.route = currentRoute;   /* the wide-screen layout keys off the screen */
   view.innerHTML = SCREENS[currentRoute] ? SCREENS[currentRoute](currentParam) : SCREENS.home();
   view.classList.remove('screen');
   void view.offsetWidth;
