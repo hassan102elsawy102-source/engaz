@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.6.1',
+  version: '1.7.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -168,20 +168,29 @@ function uidNum() { return Math.floor(Math.random() * 1e9); }
 const CENTS = 100;
 
 /* -------------------------------- pomodoro ------------------------------
-   25 minutes pays 10 ج.م and the hour is 20 ج.م, so the rate is 20 per hour.
-   Kept in piasters like every other amount in the app. */
+   He picks the session length himself, from 5 to 120 minutes. The pay is the
+   hour rate of 20 ج.م spread over that length, kept in piasters like every
+   other amount in the app: 25 min = 8.33, 60 min = 20, 120 min = 40. */
 
 /* kept outside blankState so migrate() can always restore the default list,
    even after Object.assign(base, saved) has replaced the nested settings object */
 const DEFAULT_WIDGETS = ['pomo', 'tasks', 'balance', 'streak'];
 
 const POMO = {
-  minutes: 25,
-  sessionMs: 25 * 60 * 1000,
-  reward: 10 * CENTS,
+  minMinutes: 5,
+  maxMinutes: 120,
+  stepMinutes: 5,
+  defaultMinutes: 25,
   ratePerHour: 20 * CENTS,
-  xp: 8
+  xp: 8,               /* xp for a 25-minute session; longer ones scale */
+  presets: [5, 15, 25, 45, 60, 120]
 };
+
+/** what one session of this length pays, in piasters (20 ج.م per hour) */
+function pomoPayFor(minutes) {
+  const m = clamp(Math.round(Number(minutes) || 0), 0, POMO.maxMinutes);
+  return Math.round((m * POMO.ratePerHour) / 60);
+}
 
 function toCents(value) {
   const n = Number(String(value).replace(/[^\d.\-]/g, ''));
@@ -353,9 +362,11 @@ function blankState() {
       seeded: false,
       theme: 'dark',
       sound: true,
-      widgets: DEFAULT_WIDGETS.slice()
+      widgets: DEFAULT_WIDGETS.slice(),
+      pomoMinutes: POMO.defaultMinutes
     },
-    pomo: { status: 'idle', endsAt: null, remainingMs: 0, sessionId: null, lastDoneAt: null },
+    pomo: { status: 'idle', endsAt: null, remainingMs: 0, sessionId: null,
+            minutes: null, totalMs: null, rewardCents: null, lastDoneAt: null },
     counters: { ledger: 0, task: 0 }
   };
 }
@@ -374,7 +385,12 @@ function migrate(saved) {
   merged.settings = Object.assign(base.settings, saved.settings || {});
   if (!Array.isArray(merged.settings.widgets)) merged.settings.widgets = DEFAULT_WIDGETS.slice();
   if (typeof merged.settings.sound !== 'boolean') merged.settings.sound = true;
-  merged.pomo = Object.assign({ status: 'idle', endsAt: null, remainingMs: 0, sessionId: null, lastDoneAt: null }, saved.pomo || {});
+  /* the chosen session length lives in settings, so the tab and the widget
+     always agree on it and it survives a reload */
+  const pm = Math.round(Number(merged.settings.pomoMinutes));
+  merged.settings.pomoMinutes = isFinite(pm) ? clamp(pm, POMO.minMinutes, POMO.maxMinutes) : POMO.defaultMinutes;
+  merged.pomo = Object.assign({ status: 'idle', endsAt: null, remainingMs: 0, sessionId: null,
+    minutes: null, totalMs: null, rewardCents: null, lastDoneAt: null }, saved.pomo || {});
   merged.counters = Object.assign(base.counters, saved.counters || {});
   ['tasks', 'ledger', 'products', 'purchases', 'goals', 'notifications', 'achievements'].forEach((k) => {
     if (!Array.isArray(merged[k])) merged[k] = [];
@@ -1457,7 +1473,7 @@ function homeScreen() {
 */
 
 const WIDGETS = [
-  { id: 'pomo',    name: 'بومو',          icon: 'i-timer',  sub: 'مؤقت ٢٥ دقيقة' },
+  { id: 'pomo',    name: 'بومو',          icon: 'i-timer',  sub: 'مؤقت تركيز بمكافأة' },
   { id: 'tasks',   name: 'مهام النهاردة', icon: 'i-tasks',  sub: 'اللي خلص واللي فاضل' },
   { id: 'balance', name: 'الرصيد',        icon: 'i-wallet', sub: 'رصيدك ومكسب النهاردة' },
   { id: 'streak',  name: 'السلسلة',       icon: 'i-flame',  sub: 'أيام متتالية' }
@@ -1469,13 +1485,15 @@ function widgetCard(id) {
   if (id === 'pomo') {
     const ms = pomoDisplayMs();
     const running = state.pomo.status === 'running';
+    const minutes = pomoSessionMinutes();
+    const pay = state.pomo.rewardCents || pomoPayFor(minutes);
     return '' +
       '<div class="widget widget-pomo" data-act="goto" data-id="pomo" role="button" tabindex="0">' +
         '<div class="w-head"><span class="w-ico"><svg class="ico"><use href="#i-timer"/></svg></span>' +
           '<span class="w-name">Pomo</span>' +
           '<span class="chip ' + (running ? 'green' : 'outline') + ' w-chip">' + pomoStatusName() + '</span></div>' +
         '<div class="w-clock" id="pomoWidgetClock" dir="ltr">' + pomoClock(ms) + '</div>' +
-        '<div class="w-sub">٢٥ دقيقة = ' + esc(fmtMoney(POMO.reward)) + '</div>' +
+        '<div class="w-sub">' + minutes + ' دقيقة = ' + esc(fmtMoney(pay)) + '</div>' +
         '<button class="widget-btn" data-act="pomo-toggle">' + (running ? 'إيقاف مؤقت' : (state.pomo.status === 'paused' ? 'كمّل' : 'ابدأ')) + '</button>' +
       '</div>';
   }
@@ -1638,6 +1656,20 @@ document.addEventListener('click', function (ev) {
     ev.preventDefault();
     HANDLERS[act](id, el, ev);
   }
+});
+
+/* the Pomo length slider: live while the thumb moves, saved once he lets go */
+document.addEventListener('input', function (ev) {
+  if (!ev.target || ev.target.id !== 'pomoRange') return;
+  pomoLengthPreview(Number(ev.target.value));
+});
+document.addEventListener('change', function (ev) {
+  if (!ev.target || ev.target.id !== 'pomoRange') return;
+  const next = clamp(Math.round(Number(ev.target.value)), POMO.minMinutes, POMO.maxMinutes);
+  try {
+    commit('pomo-length', function () { state.settings.pomoMinutes = next; });
+    render();
+  } catch (err) { handleError(err); }
 });
 /* ==========================================================================
    app.js (4/6) — action handlers, task form, tasks screen
@@ -1946,11 +1978,29 @@ function pomoRemaining() {
   return Math.max(0, p.remainingMs || 0);
 }
 
-/* what the dial shows: a fresh session reads 25:00, not 00:00 */
+/** the length he picked, clamped to what the app offers */
+function pomoLength() {
+  const m = Math.round(Number(state.settings.pomoMinutes));
+  return isFinite(m) ? clamp(m, POMO.minMinutes, POMO.maxMinutes) : POMO.defaultMinutes;
+}
+
+/** the length the dial is about: a live session keeps its own, an idle one follows the picker */
+function pomoSessionMinutes() {
+  const p = state.pomo || {};
+  if (p.minutes) return p.minutes;
+  return pomoLength();
+}
+
+function pomoSessionTotalMs() {
+  const p = state.pomo || {};
+  return p.totalMs > 0 ? p.totalMs : pomoSessionMinutes() * 60000;
+}
+
+/* what the dial shows: a fresh session reads the chosen length, not 00:00 */
 function pomoDisplayMs() {
   const ms = pomoRemaining();
   if (ms > 0) return ms;
-  return state.pomo.status === 'idle' ? POMO.sessionMs : 0;
+  return state.pomo.status === 'idle' ? pomoLength() * 60000 : 0;
 }
 
 function pomoClock(ms) {
@@ -1959,7 +2009,7 @@ function pomoClock(ms) {
 }
 
 function pomoProgress(ms) {
-  return clamp(1 - ms / POMO.sessionMs, 0, 1);
+  return clamp(1 - ms / pomoSessionTotalMs(), 0, 1);
 }
 
 function pomoTodaySessions() {
@@ -1987,7 +2037,17 @@ function pomoStart() {
   commit('pomo-start', function () {
     const p = state.pomo;
     if (p.status === 'running') return;
-    const remaining = p.remainingMs > 0 ? p.remainingMs : POMO.sessionMs;
+    /* resuming keeps the paused session's own length and pay; a fresh session
+       takes the length picked right now and locks it in */
+    if (!(p.remainingMs > 0)) {
+      p.minutes = pomoLength();
+      p.totalMs = p.minutes * 60000;
+      p.rewardCents = pomoPayFor(p.minutes);
+      p.remainingMs = p.totalMs;
+    }
+    if (!p.minutes) { p.minutes = pomoLength(); p.rewardCents = pomoPayFor(p.minutes); }
+    if (!(p.totalMs > 0)) p.totalMs = p.remainingMs;
+    const remaining = p.remainingMs;
     p.status = 'running';
     p.remainingMs = remaining;
     p.endsAt = new Date(Date.now() + remaining).toISOString();
@@ -2008,7 +2068,8 @@ function pomoPause() {
 /* resetting or abandoning a session never pays anything */
 function pomoReset() {
   commit('pomo-reset', function () {
-    state.pomo = { status: 'idle', endsAt: null, remainingMs: 0, sessionId: null, lastDoneAt: state.pomo.lastDoneAt || null };
+    state.pomo = { status: 'idle', endsAt: null, remainingMs: 0, sessionId: null,
+      minutes: null, totalMs: null, rewardCents: null, lastDoneAt: state.pomo.lastDoneAt || null };
   });
 }
 
@@ -2017,31 +2078,36 @@ function pomoFinish() {
   const p = state.pomo;
   if (p.status !== 'running') return; /* nothing to pay for an idle session */
   const sid = p.sessionId || newId('pomo');
+  const minutes = p.minutes || pomoLength();
+  const reward = p.rewardCents || pomoPayFor(minutes);
   let paid = 0;
   commit('pomo-finish', function () {
     const already = state.ledger.some(function (e) { return e.type === 'pomo_reward' && e.refId === sid; });
     if (!already) {
       postLedger({
         type: 'pomo_reward',
-        amount: POMO.reward,
+        amount: reward,
         refType: 'pomo',
         refId: sid,
-        description: 'بومودورو ' + POMO.minutes + ' دقيقة'
+        description: 'بومودورو ' + minutes + ' دقيقة'
       });
-      paid = POMO.reward;
+      paid = reward;
     }
-    addXp(POMO.xp, 'pomo');
+    addXp(Math.max(1, Math.round((POMO.xp * minutes) / POMO.defaultMinutes)), 'pomo');
     p.status = 'idle';
     p.endsAt = null;
     p.remainingMs = 0;
     p.sessionId = null;
+    p.minutes = null;
+    p.totalMs = null;
+    p.rewardCents = null;
     p.lastDoneAt = new Date().toISOString();
     notify('reward', 'خلصت جلسة بومودورو 🍅',
-      '٢٥ دقيقة تركيز = ' + fmtMoney(POMO.reward) + ' اتحطوا في رصيدك.');
+      minutes + ' دقيقة تركيز = ' + fmtMoney(reward) + ' اتحطوا في رصيدك.');
   });
   if (paid) {
     Sound.play('pomo');
-    toast('خلصت ٢٥ دقيقة تركيز! +' + fmtMoney(paid) + ' في الرصيد', 'success');
+    toast('خلصت ' + minutes + ' دقيقة تركيز! +' + fmtMoney(paid) + ' في الرصيد', 'success');
   }
   if (currentRoute === 'pomo' || currentRoute === 'home') render();
 }
@@ -2090,17 +2156,62 @@ function pomoRing(progress, id, r, extraClass) {
   '</svg>';
 }
 
+function pomoLengthCard(len) {
+  const pay = pomoPayFor(len);
+  const fill = Math.round(((len - POMO.minMinutes) / (POMO.maxMinutes - POMO.minMinutes)) * 100);
+  return '' +
+  '<div class="card pomo-len">' +
+    '<div class="card-head"><h3><svg class="ico"><use href="#i-clock"/></svg> مدة الجلسة</h3>' +
+      '<span class="chip outline">' + POMO.minMinutes + '–' + POMO.maxMinutes + ' دقيقة</span></div>' +
+    '<div class="pomo-len-row" dir="ltr">' +
+      '<button class="len-step" data-act="pomo-len-step" data-id="-' + POMO.stepMinutes + '" aria-label="قلّل ' + POMO.stepMinutes + ' دقايق">−</button>' +
+      '<div class="pomo-len-val"><b id="pomoLenVal" dir="ltr">' + len + '</b><span>دقيقة</span></div>' +
+      '<button class="len-step" data-act="pomo-len-step" data-id="' + POMO.stepMinutes + '" aria-label="زوّد ' + POMO.stepMinutes + ' دقايق">+</button>' +
+    '</div>' +
+    '<input class="pomo-range" id="pomoRange" type="range" dir="ltr" min="' + POMO.minMinutes + '" max="' + POMO.maxMinutes + '" step="1" value="' + len + '"' +
+      ' style="--fill:' + fill + '%" aria-label="مدة الجلسة بالدقايق">' +
+    '<div class="pomo-scale" dir="ltr"><span>' + POMO.minMinutes + '</span><span>60</span><span>' + POMO.maxMinutes + '</span></div>' +
+    '<div class="pomo-pay" id="pomoPay">الجلسة دي = <b>' + esc(fmtMoney(pay)) + '</b> <span class="tiny muted">(' + esc(fmtMoney(POMO.ratePerHour)) + ' للساعة)</span></div>' +
+    '<div class="pomo-presets">' + POMO.presets.map(function (m) {
+      return '<button class="preset' + (m === len ? ' active' : '') + '" data-act="pomo-len-set" data-id="' + m + '">' + m + '</button>';
+    }).join('') + '</div>' +
+  '</div>';
+}
+
+/** live preview while the slider thumb is moving; nothing is saved until he lets go */
+function pomoLengthPreview(minutes) {
+  const m = clamp(Math.round(Number(minutes) || POMO.defaultMinutes), POMO.minMinutes, POMO.maxMinutes);
+  state.settings.pomoMinutes = m; /* in memory only, so the running tick follows the thumb */
+  const val = $('#pomoLenVal');
+  if (val) val.textContent = m;
+  const pay = $('#pomoPay');
+  if (pay) pay.innerHTML = 'الجلسة دي = <b>' + esc(fmtMoney(pomoPayFor(m))) + '</b> <span class="tiny muted">(' + esc(fmtMoney(POMO.ratePerHour)) + ' للساعة)</span>';
+  const label = $('#pomoStartLabel');
+  if (label) label.textContent = 'ابدأ جلسة ' + m + ' دقيقة';
+  const sub = $('#pomoClockSub');
+  if (sub) sub.textContent = m + ' دقيقة';
+  const clock = $('#pomoClock');
+  if (clock) clock.textContent = pomoClock(m * 60000);
+  const range = $('#pomoRange');
+  if (range) range.style.setProperty('--fill', Math.round(((m - POMO.minMinutes) / (POMO.maxMinutes - POMO.minMinutes)) * 100) + '%');
+  $$('.pomo-presets .preset').forEach(function (b) { b.classList.toggle('active', Number(b.dataset.id) === m); });
+}
+
 function pomoScreen() {
   const p = state.pomo;
   const ms = pomoDisplayMs();
   const running = p.status === 'running';
+  const idle = p.status === 'idle';
   const sessions = pomoTodaySessions();
   const earned = pomoTodayEarned();
+  const len = pomoLength();
+  const sessionMin = pomoSessionMinutes();
+  const sessionPay = p.rewardCents || pomoPayFor(sessionMin);
   return '' +
   '<section class="screen">' +
     '<div class="between">' +
       '<div><h1 style="font-size:19px;font-weight:800">Pomo</h1>' +
-        '<p class="tiny muted">بومودورو: ٢٥ دقيقة تركيز، وبعدها راحة قصيرة.</p></div>' +
+        '<p class="tiny muted">بومودورو: إنت اللي تختار مدة الجلسة، من ' + POMO.minMinutes + ' لـ' + POMO.maxMinutes + ' دقيقة.</p></div>' +
       '<span class="chip ' + (running ? 'green' : 'outline') + '">' + pomoStatusName() + '</span>' +
     '</div>' +
 
@@ -2109,30 +2220,38 @@ function pomoScreen() {
         pomoRing(pomoProgress(ms), 'pomoRingBar', 76) +
         '<div class="pomo-dial-in">' +
           '<div class="pomo-clock" id="pomoClock" dir="ltr">' + pomoClock(ms) + '</div>' +
-          '<div class="pomo-clock-sub">' + (running ? 'ركّز في اللي قدامك' : (p.status === 'paused' ? 'وقفت مؤقتًا' : '٢٥ دقيقة')) + '</div>' +
+          '<div class="pomo-clock-sub" id="pomoClockSub">' + (running ? 'ركّز في اللي قدامك' : (p.status === 'paused' ? 'وقفت مؤقتًا' : sessionMin + ' دقيقة')) + '</div>' +
         '</div>' +
       '</div>' +
       '<div class="pomo-actions">' +
         (running
           ? '<button class="btn btn-primary btn-block" data-act="pomo-pause"><svg class="ico"><use href="#i-clock"/></svg> إيقاف مؤقت</button>'
-          : '<button class="btn btn-primary btn-block" data-act="pomo-start"><svg class="ico"><use href="#i-timer"/></svg> ' + (p.status === 'paused' ? 'كمّل الجلسة' : 'ابدأ جلسة ٢٥ دقيقة') + '</button>') +
+          : '<button class="btn btn-primary btn-block" data-act="pomo-start"><svg class="ico"><use href="#i-timer"/></svg> <span id="pomoStartLabel">' + (p.status === 'paused' ? 'كمّل الجلسة' : 'ابدأ جلسة ' + len + ' دقيقة') + '</span></button>') +
         (p.status !== 'idle' ? '<button class="btn btn-ghost btn-block" data-act="pomo-reset">إلغاء الجلسة</button>' : '') +
       '</div>' +
-      '<p class="tiny muted" style="text-align:center;margin-top:10px">الجلسة بتتحسب بس لما الـ٢٥ دقيقة تخلص. لو ألغيتها أو قفلت التطبيق قبل كده، مش بتاخد حاجة.</p>' +
+      '<p class="tiny muted" style="text-align:center;margin-top:10px">الجلسة بتتحسب بس لما وقتها يخلص كامل. لو ألغيتها أو قفلت التطبيق قبل كده، مش بتاخد حاجة.</p>' +
     '</div>' +
+
+    (idle ? pomoLengthCard(len) :
+      '<div class="card">' +
+        '<div class="card-head"><h3><svg class="ico"><use href="#i-timer"/></svg> الجلسة الحالية</h3>' +
+          '<span class="chip outline">' + sessionMin + ' دقيقة</span></div>' +
+        '<div class="sum"><span>مكافأة الجلسة دي</span><b class="pos">' + esc(fmtMoney(sessionPay)) + '</b></div>' +
+        '<p class="tiny muted" style="margin-top:10px">تقدر تغيّر المدة بعد ما الجلسة تخلص أو تلغيها — الجلسة الشغالة محتفظة بمدتها ومكافأتها.</p>' +
+      '</div>') +
 
     '<div class="card">' +
       '<div class="card-head"><h3><svg class="ico"><use href="#i-wallet"/></svg> حساب البومو</h3></div>' +
-      '<div class="sum"><span>الجلسة (٢٥ دقيقة)</span><b class="pos">' + esc(fmtMoney(POMO.reward)) + '</b></div>' +
+      '<div class="sum"><span>الجلسة (' + sessionMin + ' دقيقة)</span><b class="pos">' + esc(fmtMoney(sessionPay)) + '</b></div>' +
       '<div class="sum"><span>الساعة</span><b class="pos">' + esc(fmtMoney(POMO.ratePerHour)) + '</b></div>' +
       '<div class="sum"><span>جلسات النهاردة</span><b>' + sessions + '</b></div>' +
       '<div class="sum"><span>مكسب البومو النهاردة</span><b class="pos">' + esc(fmtMoney(earned)) + '</b></div>' +
-      '<p class="tiny muted" style="margin-top:10px">كل جلسة بتنزل في المحفظة وفي سجل المعاملات زي أي مكافأة.</p>' +
+      '<p class="tiny muted" style="margin-top:10px">المكافأة بالنسب: ' + esc(fmtMoney(POMO.ratePerHour)) + ' للساعة، وبتتحسب على مدة الجلسة اللي تخلصها. كل جلسة بتنزل في المحفظة وفي سجل المعاملات زي أي مكافأة.</p>' +
     '</div>' +
 
     '<div class="card">' +
       '<div class="card-head"><h3><svg class="ico"><use href="#i-spark"/></svg> إزاي تستخدمه</h3></div>' +
-      '<div class="note">١. اختار حاجة واحدة تركز فيها. ٢. دوس ابدأ وسيب الموبايل. ٣. لما الجلسة تخلص هتسمع رنّة وتاخد ' + esc(fmtMoney(POMO.reward)) + ' على طول.</div>' +
+      '<div class="note">١. اختار المدة من الكارت اللي فوق. ٢. دوس ابدأ وسيب الموبايل. ٣. لما الجلسة تخلص هتسمع رنّة وتاخد ' + esc(fmtMoney(sessionPay)) + ' على طول.</div>' +
     '</div>' +
   '</section>';
 }
@@ -2141,7 +2260,28 @@ HANDLERS['pomo-start'] = function () {
   try {
     pomoStart();
     Sound.play('tap');
-    toast('يلا بينا، ٢٥ دقيقة تركيز', 'info');
+    toast('يلا بينا، ' + pomoSessionMinutes() + ' دقيقة تركيز', 'info');
+    render();
+  } catch (err) { handleError(err); }
+};
+
+/* the length picker: step buttons, presets, and the slider (input/change below) */
+HANDLERS['pomo-len-step'] = function (id) {
+  try {
+    const next = clamp(pomoLength() + (Number(id) || 0), POMO.minMinutes, POMO.maxMinutes);
+    if (next === pomoLength()) return;
+    commit('pomo-length', function () { state.settings.pomoMinutes = next; });
+    Sound.play('tap');
+    render();
+  } catch (err) { handleError(err); }
+};
+
+HANDLERS['pomo-len-set'] = function (id) {
+  try {
+    const next = clamp(Math.round(Number(id)), POMO.minMinutes, POMO.maxMinutes);
+    if (!isFinite(next)) return;
+    commit('pomo-length', function () { state.settings.pomoMinutes = next; });
+    Sound.play('tap');
     render();
   } catch (err) { handleError(err); }
 };
