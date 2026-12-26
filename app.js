@@ -11,13 +11,19 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.13.0',
+  version: '1.14.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
   dbKey: 'state',
   schema: 1
 };
+
+/* رسالة الافتتاح: نصّها بيتحفظ في الإعدادات (فبيتنقل مع النسخة الاحتياطية)،
+   وبيتعدّل من أيقونة «المشرف» بكلمة سر. البصمة تحت هي SHA-256 لكلمة السر
+   بعد trim وتصغير الحروف — الكلمة نفسها مش مكتوبة في الكود ولا بتتعرض في الواجهة. */
+const DEFAULT_NOTICE = 'أهلاً بيك يا صاحبي.\nخلّص مهمة واحدة النهاردة، والباقي هييجي لوحده.';
+const SUPERVISOR_HASH = 'bf3533061a190fca9652e19fc0ebbbf35585c6b6fbbaa8a1c44e23044a926b14';
 
 const CATEGORIES = [
   { id: 'study',  name: 'دراسة',       emoji: '📚', tone: 'blue'   },
@@ -425,7 +431,8 @@ function blankState() {
       lastPhotoId: null,            /* so the same photo never shows twice in a row */
       customPhoto: null,            /* { name, size, type, addedAt } — the file itself is in IndexedDB */
       widgets: DEFAULT_WIDGETS.slice(),
-      pomoMinutes: POMO.defaultMinutes
+      pomoMinutes: POMO.defaultMinutes,
+      notice: DEFAULT_NOTICE        /* كارت رسالة الافتتاح — بيتغيّر من المشرف */
     },
     pomo: { status: 'idle', endsAt: null, remainingMs: 0, sessionId: null,
             minutes: null, totalMs: null, rewardCents: null, lastDoneAt: null },
@@ -458,6 +465,8 @@ function migrate(saved) {
   merged.settings.focusPhotoSource = (merged.settings.focusPhotoSource === 'custom' && merged.settings.customPhoto) ? 'custom' : 'builtin';
   /* the chosen session length lives in settings, so the tab and the widget
      always agree on it and it survives a reload */
+  /* رسالة الافتتاح: نص عادي دايماً، ولو النسخة القديمة مفيهاش الحقل نبدأ بالافتراضي */
+  if (typeof merged.settings.notice !== 'string') merged.settings.notice = DEFAULT_NOTICE;
   const pm = Math.round(Number(merged.settings.pomoMinutes));
   merged.settings.pomoMinutes = isFinite(pm) ? clamp(pm, POMO.minMinutes, POMO.maxMinutes) : POMO.defaultMinutes;
   merged.pomo = Object.assign({ status: 'idle', endsAt: null, remainingMs: 0, sessionId: null,
@@ -4117,11 +4126,22 @@ function settingsScreen() {
     '<div class="card about">' +
       '<div class="card-head"><h3><svg class="ico"><use href="#i-spark"/></svg> عن إنجاز</h3></div>' +
       '<p class="about-txt">إنجاز تطبيق مهام ومكافآت: تحط قيمة لكل مهمة، تعتمدها لما تخلص، والمكافأة تنزل في محفظتك.</p>' +
-      '<div class="sig">' +
-        '<span class="sig-lbl">صنعه</span>' +
-        '<span class="sig-hand">حسن الصاوي</span>' +
-        '<svg class="sig-stroke" viewBox="0 0 200 10" preserveAspectRatio="none" aria-hidden="true"><path d="M2 7.2C34 3.4 78 2.4 118 4.1c28 1.2 52 3.2 80 4.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>' +
+      '<div class="sig-plate">' +
+        '<img class="sig-photo" src="assets/photos/owner-signature.jpg" alt="" aria-hidden="true" decoding="async">' +
+        '<span class="sig-veil" aria-hidden="true"></span>' +
+        '<span class="sig-plate-in">' +
+          '<span class="sig-lbl sig-lbl-photo">صنعه</span>' +
+          '<span class="sig-hand sig-on-photo">حسن الصاوي</span>' +
+          '<svg class="sig-stroke sig-stroke-photo" viewBox="0 0 200 10" preserveAspectRatio="none" aria-hidden="true"><path d="M2 7.2C34 3.4 78 2.4 118 4.1c28 1.2 52 3.2 80 4.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>' +
+        '</span>' +
       '</div>' +
+    '</div>' +
+
+    '<div class="card">' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-lock"/></svg> رسالة الافتتاح</h3></div>' +
+      '<p class="tiny muted">كارت صغير بيظهر كل ما تفتح إنجاز، وبيتقفل بالـ ✕ لحد الفتحة الجاية. الكلام اللي جواه مش بيتغير غير من المشرف.</p>' +
+      '<button class="btn btn-ghost btn-block btn-sm" style="margin-top:8px" data-act="supervisor">' +
+        '<svg class="ico"><use href="#i-lock"/></svg> المشرف</button>' +
     '</div>' +
 
     '<div class="card">' +
@@ -4161,6 +4181,109 @@ function settingsScreen() {
     '<p class="tiny muted" style="text-align:center;line-height:1.9">كل الأرصدة داخل التطبيق افتراضية بوحدة ' + APP.currency +
       '، وليست أموالًا قابلة للسحب أو التحويل أو الاستبدال.<br>إنجاز ' + APP.version + '</p>' +
   '</section>';
+}
+
+/* ---------------------- رسالة الافتتاح وأيقونة المشرف -------------------- */
+
+function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(text);
+  return crypto.subtle.digest('SHA-256', bytes).then(function (buf) {
+    return Array.from(new Uint8Array(buf)).map(function (b) {
+      return b.toString(16).padStart(2, '0');
+    }).join('');
+  });
+}
+
+/* trim + حروف صغيرة، عشان ميقفلش نفسه برة لو كتبها بمسافة أو بحرف كابيتال */
+function supervisorMatch(raw) {
+  const clean = String(raw == null ? '' : raw).trim().toLowerCase();
+  if (!clean) return Promise.resolve(false);
+  if (!(window.crypto && crypto.subtle && crypto.subtle.digest)) return Promise.resolve(false);
+  return sha256Hex(clean)
+    .then(function (hex) { return hex === SUPERVISOR_HASH; })
+    .catch(function () { return false; });
+}
+
+function noticeText() {
+  return String((state && state.settings && state.settings.notice) || '').trim();
+}
+
+/* بيتنادى عند فتح التطبيق بس (boot)، مش مع كل رِندر */
+function showOpenNotice() {
+  const el = $('#openNotice');
+  if (!el) return;
+  const welcome = $('#welcome');
+  if (welcome && !welcome.hidden) return;   /* أول فتح: خطوة الترحيب الأول */
+  const text = noticeText();
+  if (!text) { el.hidden = true; return; }
+  const body = $('#openNoticeText');
+  if (body) body.textContent = text;
+  el.hidden = false;
+}
+
+function hideOpenNotice() {
+  const el = $('#openNotice');
+  if (el) el.hidden = true;
+}
+
+HANDLERS.supervisor = function () {
+  openModal({
+    title: 'المشرف',
+    body: '<p class="sm dim" style="line-height:1.8;margin-bottom:12px">اكتب كلمة سر المشرف عشان تعدّل رسالة الافتتاح.</p>' +
+      '<div class="field"><label for="supPass">كلمة السر</label>' +
+        '<input class="input" id="supPass" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="60" placeholder="••••••••">' +
+        '<span class="err" id="supErr"></span></div>',
+    footer: '<button class="btn btn-ghost" data-close-modal>إلغاء</button>' +
+      '<button class="btn btn-primary" id="supGo">دخول</button>',
+    onMount: function () {
+      const input = $('#supPass');
+      const err = $('#supErr');
+      const go = function () {
+        if (err) err.textContent = '';
+        supervisorMatch(input ? input.value : '').then(function (ok) {
+          if (!ok) {
+            if (err) err.textContent = 'كلمة السر غلط. جرّب تاني.';
+            if (input) { input.value = ''; try { input.focus(); } catch (e) {} }
+            return;
+          }
+          noticeEditor();
+        });
+      };
+      const btn = $('#supGo');
+      if (btn) btn.addEventListener('click', go);
+      if (input) {
+        input.addEventListener('keydown', function (ev) {
+          if (ev.key === 'Enter') { ev.preventDefault(); go(); }
+        });
+        setTimeout(function () { try { input.focus(); } catch (e) {} }, 80);
+      }
+    }
+  });
+};
+
+function noticeEditor() {
+  openModal({
+    title: 'رسالة الافتتاح',
+    body: '<p class="sm dim" style="line-height:1.8;margin-bottom:12px">الكلام ده بيظهر في كارت صغير كل ما تفتح إنجاز، لحد ما تقفله بالـ ✕.</p>' +
+      '<div class="field"><label for="noticeDraft">نص الرسالة</label>' +
+        '<textarea class="textarea" id="noticeDraft" rows="5" maxlength="400">' + esc(noticeText()) + '</textarea>' +
+        '<span class="tiny muted">لو مسحت الكلام كله، الكارت مش هيظهر خالص.</span></div>',
+    footer: '<button class="btn btn-ghost" data-close-modal>إلغاء</button>' +
+      '<button class="btn btn-primary" id="noticeSave">حفظ</button>',
+    onMount: function () {
+      const draft = $('#noticeDraft');
+      const save = $('#noticeSave');
+      if (draft) { try { draft.focus(); } catch (e) {} }
+      if (!save) return;
+      save.addEventListener('click', function () {
+        const next = String(draft ? draft.value : '').replace(/\s+$/, '').slice(0, 400);
+        commit('notice', function () { state.settings.notice = next; });
+        closeModal();
+        toast('اتحفظت الرسالة', 'success');
+        showOpenNotice();   /* يعرضها له على طول كمعاينة */
+      });
+    }
+  });
 }
 
 HANDLERS['toggle-theme'] = function () {
@@ -4368,12 +4491,14 @@ function wireWelcome() {
     closeWelcome();
     render();
     if (name) toast('أهلاً يا ' + name + ' 👋', 'success');
+    showOpenNotice();
   });
   const skip = $('#welcomeSkip');
   if (skip) skip.addEventListener('click', function () {
     commit('welcome-skip', function () { state.settings.welcomed = true; });
     closeWelcome();
     render();
+    showOpenNotice();
   });
 }
 
@@ -4542,6 +4667,12 @@ async function boot() {
   $('#btnQuickAdd').addEventListener('click', function () { taskFormModal(null); });
   $('#btnInstallNow').addEventListener('click', function () { HANDLERS.install(); });
   $('#btnInstallDismiss').addEventListener('click', function () { HANDLERS['dismiss-install'](); });
+  const noticeX = $('#openNoticeClose');
+  if (noticeX) noticeX.addEventListener('click', hideOpenNotice);
+  const noticeRoot = $('#openNotice');
+  if (noticeRoot) noticeRoot.addEventListener('click', function (ev) {
+    if (ev.target === noticeRoot) hideOpenNotice();   /* بره الكارت كمان بيقفلها */
+  });
 
   window.addEventListener('hashchange', render);
   if (!location.hash) location.hash = '#/home';
@@ -4554,6 +4685,7 @@ async function boot() {
 
   wireWelcome();
   maybeWelcome();
+  showOpenNotice();   /* رسالة الافتتاح: كل فتحة، وبتقفل بالـ ✕ */
 
   /* only offer install when the browser actually says the app is installable */
   showInstallBanner();
@@ -4563,7 +4695,9 @@ async function boot() {
 }
 
 document.addEventListener('keydown', function (e) {
-  if (e.key === 'Escape') closeModal();
+  if (e.key !== 'Escape') return;
+  closeModal();
+  hideOpenNotice();
 });
 
 /* ------------------------- version / update flow ------------------------- */

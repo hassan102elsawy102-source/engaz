@@ -1101,3 +1101,69 @@ html[data-theme="night"] .hero .tile{color:#3b2a1c}
 html[data-theme="night"] .hero .tile span{color:#7d6549}
 html[data-theme="night"] .hero .chip{background:rgba(255,250,242,.94);color:#4a3018}
 html[data-theme="night"] .hero .chip.green{color:#2f6b41}
+
+/* ==========================================================================
+   1.14 — التوقيع بصورة في الإعدادات، ورسالة افتتاح بتتعدّل من المشرف
+   ========================================================================== */
+
+/* ---------- توقيع بصورة: الصورة مغيّمة، والاسم واضح فوقها ---------- */
+.sig-plate{
+  position:relative;margin-top:12px;border-radius:16px;overflow:hidden;
+  min-height:156px;display:grid;place-items:center;isolation:isolate;
+  border:1px solid rgba(138,90,48,.30);
+  box-shadow:0 10px 24px rgba(84,56,28,.18);
+}
+.sig-photo{
+  position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 26%;
+  filter:blur(2px) saturate(.86) brightness(.80);transform:scale(1.09);z-index:0;
+}
+.sig-veil{
+  position:absolute;inset:0;z-index:1;
+  background:linear-gradient(180deg,rgba(24,15,9,.62) 0%,rgba(24,15,9,.46) 42%,rgba(24,15,9,.70) 100%);
+}
+.sig-plate-in{
+  position:relative;z-index:2;width:100%;padding:20px 18px 18px;
+  display:flex;flex-direction:column;align-items:center;gap:1px;
+}
+.sig-lbl-photo{font-size:10.5px;letter-spacing:4px;font-weight:700;color:rgba(248,238,222,.88);padding-inline-start:4px}
+.sig-plate .sig-hand.sig-on-photo{
+  color:#fdf6ea;font-size:31px;line-height:1.5;transform:rotate(-1.6deg);
+  text-shadow:0 1px 2px rgba(0,0,0,.65),0 4px 16px rgba(0,0,0,.55);
+}
+.sig-plate .sig-stroke-photo{
+  position:static;width:212px;max-width:100%;height:10px;margin-top:-3px;
+  color:rgba(238,208,166,.92);
+}
+
+/* ---------- كارت رسالة الافتتاح ---------- */
+.open-notice{
+  position:fixed;inset:0;z-index:118;display:grid;place-items:center;padding:22px;
+  background:rgba(38,24,13,.55);
+  backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);
+  animation:fadeIn .2s ease;
+}
+.open-notice-card{
+  position:relative;width:100%;max-width:360px;
+  background:linear-gradient(180deg,#fffaf2 0%,#f6ead6 100%);
+  border:1px solid rgba(138,90,48,.28);border-radius:22px;
+  padding:22px 20px 20px;box-shadow:0 22px 50px rgba(46,30,17,.42);
+  display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;
+  animation:cardIn .3s cubic-bezier(.2,.9,.3,1);
+}
+.open-notice-x{
+  position:absolute;top:6px;left:6px;width:34px;height:34px;border-radius:50%;
+  display:grid;place-items:center;color:var(--muted);background:rgba(138,90,48,.09);
+}
+.open-notice-x .ico{width:16px;height:16px}
+.open-notice-mark{width:44px;height:44px;border-radius:13px;overflow:hidden;box-shadow:0 8px 18px rgba(138,90,48,.30)}
+.open-notice-mark svg{width:100%;height:100%;display:block}
+.open-notice-card h2{font-size:13px;font-weight:800;color:var(--muted);letter-spacing:1px}
+.open-notice-txt{
+  margin:0;font-size:15.5px;line-height:1.95;color:var(--text);
+  white-space:pre-wrap;overflow-wrap:break-word;
+}
+html[data-theme="night"] .open-notice-card{
+  background:linear-gradient(180deg,#2a1d13 0%,#221710 100%);
+  border-color:rgba(232,199,154,.22);
+}
+html[data-theme="night"] .open-notice-x{background:rgba(232,199,154,.10);color:#d8bd96}
