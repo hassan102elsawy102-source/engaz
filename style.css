@@ -31,6 +31,9 @@
   --nav-h:66px;
   --safe-b:env(safe-area-inset-bottom, 0px);
   --safe-t:env(safe-area-inset-top, 0px);
+  /* 1.11 — the handwriting face for Arabic, and the clean face for figures */
+  --font-hand:"Engaz Hand","Engaz Naskh","Noto Sans Arabic",system-ui,-apple-system,"Segoe UI",Tahoma,Arial,sans-serif;
+  --font-figures:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans Arabic",Tahoma,Arial,sans-serif;
 }
 
 /* hidden must always win over component display rules */
@@ -40,7 +43,7 @@
 html,body{margin:0;padding:0}
 html{-webkit-text-size-adjust:100%}
 body{
-  font-family:"Noto Sans Arabic","Noto Kufi Arabic",system-ui,-apple-system,"Segoe UI",Tahoma,Arial,sans-serif;
+  font-family:var(--font-hand);
   background:var(--bg);
   background-image:var(--bg-grad);
   background-attachment:fixed;
@@ -657,6 +660,16 @@ ul,ol{margin:0;padding:0;list-style:none}
    ========================================================================== */
 
 /* ---------- fonts, bundled so the app stays offline-safe ---------- */
+/* the handwriting face he asked for: Playpen Sans Arabic (SIL OFL), a hand-written
+   Arabic face built to stay readable at small sizes. Arabic only on purpose — the
+   figures (money, prices, the countdown) keep the clean system face, so amounts
+   stay crisp and a changing number never shifts the line. */
+@font-face{
+  font-family:"Engaz Hand";
+  src:url("fonts/playpen-arabic.woff2") format("woff2");
+  font-weight:100 800;font-style:normal;font-display:swap;
+  unicode-range:U+0600-06FF,U+0750-077F,U+08A0-08FF,U+200C-200E,U+2010-2011,U+204F,U+2E41,U+FB50-FDFF,U+FE70-FEFC;
+}
 @font-face{
   font-family:"Engaz Naskh";
   src:url("fonts/noto-naskh-arabic.woff2") format("woff2");
@@ -901,17 +914,17 @@ html.focus-open .toast-wrap{bottom:auto;top:calc(66px + var(--safe-t))}
 .focus-scrim{
   position:absolute;inset:0;pointer-events:none;
   background:
-    radial-gradient(ellipse 74% 60% at 50% 50%, rgba(0,0,0,.86) 0%, rgba(0,0,0,.66) 40%, rgba(0,0,0,.3) 72%, rgba(0,0,0,.08) 100%),
-    linear-gradient(180deg, rgba(0,0,0,.48) 0%, rgba(0,0,0,.12) 26%, rgba(0,0,0,.2) 62%, rgba(0,0,0,.64) 100%);
+    radial-gradient(ellipse 74% 60% at 50% 50%, rgba(0,0,0,.88) 0%, rgba(0,0,0,.7) 40%, rgba(0,0,0,.34) 72%, rgba(0,0,0,.1) 100%),
+    linear-gradient(180deg, rgba(0,0,0,.5) 0%, rgba(0,0,0,.14) 26%, rgba(0,0,0,.22) 62%, rgba(0,0,0,.66) 100%);
 }
 
 .focus-top{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:8px}
 .focus-btn{
-  width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:#fff;
-  background:rgba(10,10,14,.46);border:1px solid rgba(255,255,255,.2);
+  width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:#f3e7d3;
+  background:rgba(14,11,8,.5);border:1px solid rgba(250,235,210,.22);
   transition:transform .12s ease,background .15s ease;
 }
-.focus-btn:active{transform:scale(.93);background:rgba(10,10,14,.72)}
+.focus-btn:active{transform:scale(.93);background:rgba(14,11,8,.74)}
 .focus-btn .ico{width:20px;height:20px}
 
 /* the countdown is centred on the photo itself, not in the space left over
@@ -920,29 +933,41 @@ html.focus-open .toast-wrap{bottom:auto;top:calc(66px + var(--safe-t))}
   position:absolute;inset:0;z-index:2;pointer-events:none;
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
 }
+/* 1.11 — a calm countdown: warm cream instead of stark white, with a soft
+   warm glow and a quiet dark shadow so it stays readable on any photo.
+   The figures keep the clean face (tabular) so the clock never wobbles. */
 .focus-clock{
-  font-size:clamp(56px,min(26vw,34vh),220px);font-weight:800;line-height:1;letter-spacing:2px;
-  color:#fff;font-variant-numeric:tabular-nums;
-  text-shadow:0 2px 22px rgba(0,0,0,.7),0 0 70px rgba(0,0,0,.55);
+  font-family:var(--font-figures);
+  font-size:clamp(56px,min(26vw,34vh),220px);font-weight:700;line-height:1;letter-spacing:2px;
+  color:#f6ead6;font-variant-numeric:tabular-nums;
+  text-shadow:
+    0 2px 18px rgba(0,0,0,.55),
+    0 0 46px rgba(255,196,128,.22),
+    0 0 120px rgba(255,170,96,.10);
 }
 .focus-sub{
-  font-size:clamp(12.5px,1.8vmin,17px);font-weight:800;color:rgba(255,255,255,.96);
+  font-size:clamp(12.5px,1.8vmin,17px);font-weight:700;color:rgba(246,234,214,.92);
   text-align:center;padding:4px 13px;border-radius:99px;
-  background:rgba(8,8,12,.42);border:1px solid rgba(255,255,255,.1);
-  text-shadow:0 1px 10px rgba(0,0,0,.7);
+  background:rgba(18,14,10,.44);border:1px solid rgba(246,234,214,.14);
+  text-shadow:0 1px 10px rgba(0,0,0,.6);
 }
 
 .focus-bottom{position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;gap:10px}
 .focus-controls{display:flex;gap:8px;width:100%;max-width:440px}
 .focus-controls .btn{flex:1;min-height:46px}
-.focus-controls .btn-ghost{background:rgba(10,10,14,.5);border-color:rgba(255,255,255,.22);color:#fff}
+/* the session buttons stay calm too: a soft cream primary, a quiet ghost */
+.focus-controls .btn-primary{
+  background:linear-gradient(180deg,#fbf1df,#efe0c6);color:#241a12;border-color:rgba(255,255,255,.18);
+  box-shadow:0 8px 22px rgba(0,0,0,.3);
+}
+.focus-controls .btn-ghost{background:rgba(14,11,8,.52);border-color:rgba(246,234,214,.24);color:#f3e7d3}
 .focus-links{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
 .focus-link{
   display:inline-flex;align-items:center;gap:6px;padding:8px 13px;border-radius:99px;
-  font-size:12.5px;font-weight:700;color:#fff;
-  background:rgba(10,10,14,.46);border:1px solid rgba(255,255,255,.18);
+  font-size:12.5px;font-weight:700;color:#efe3cf;
+  background:rgba(14,11,8,.5);border:1px solid rgba(246,234,214,.2);
 }
-.focus-link:active{background:rgba(10,10,14,.72)}
+.focus-link:active{background:rgba(14,11,8,.74)}
 .focus-link .ico{width:15px;height:15px}
 
 .focus-progress{position:absolute;inset-inline:0;bottom:0;height:3px;background:rgba(255,255,255,.12);z-index:2}

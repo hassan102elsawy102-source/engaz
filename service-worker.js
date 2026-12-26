@@ -2,7 +2,7 @@
    Caches the app shell so the app opens and works offline.
    Bump CACHE_VERSION whenever the shell files change. */
 
-const CACHE_VERSION = 'engaz-v1.10.0';
+const CACHE_VERSION = 'engaz-v1.11.0';
 const SHELL = [
   './',
   './index.html',
@@ -15,6 +15,7 @@ const SHELL = [
   './icons/apple-touch-icon.png',
   './fonts/noto-naskh-arabic.woff2',
   './fonts/aref-ruqaa-arabic.woff2',
+  './fonts/playpen-arabic.woff2',
   /* the ten end-of-session voice clips, cached so they play offline */
   './assets/voice/line-1.mp3',
   './assets/voice/line-2.mp3',
