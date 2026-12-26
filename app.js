@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.12.1',
+  version: '1.13.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -361,6 +361,33 @@ const EngazStorage = (function () {
     delBlob(key) { return idb.del(key); }
   };
 })();
+
+/* --------------------------------- theme -------------------------------- */
+
+/* The choice lives in two places on purpose: the saved state (so it travels
+   with a backup) and localStorage (so the inline script in index.html can paint
+   the right one before the app has even loaded). */
+const THEME_KEY = 'engaz-theme';
+
+function themeNow() {
+  return document.documentElement.getAttribute('data-theme') === 'night' ? 'night' : 'light';
+}
+
+function applyTheme(theme, opts) {
+  const night = theme === 'night';
+  document.documentElement.setAttribute('data-theme', night ? 'night' : 'light');
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', night ? '#1a120d' : '#f7eee0');
+  const btn = document.getElementById('btnTheme');
+  if (btn) {
+    btn.setAttribute('aria-pressed', night ? 'true' : 'false');
+    btn.setAttribute('aria-label', night ? 'الوضع النهاري' : 'الوضع الليلي');
+    btn.setAttribute('title', night ? 'الوضع النهاري' : 'الوضع الليلي');
+  }
+  if (!opts || opts.store !== false) {
+    try { localStorage.setItem(THEME_KEY, night ? 'night' : 'light'); } catch (e) {}
+  }
+}
 
 /* --------------------------------- state -------------------------------- */
 
@@ -3225,9 +3252,9 @@ function walletScreen() {
         '<div class="balance-value">' + esc(fmtMoney(state.wallet.balance, { currency: false })) + ' <span class="cur">' + APP.currency + '</span></div>' +
       '</div>' +
       '<div class="tiles" style="margin-top:14px;grid-template-columns:1fr 1fr">' +
-        '<div class="tile" style="background:#fffaf2;border-color:rgba(106,66,34,.26)"><span>إجمالي المكافآت</span><b style="color:var(--green);font-size:16px">' + esc(fmtMoney(rewards)) + '</b></div>' +
-        '<div class="tile" style="background:#fffaf2;border-color:rgba(106,66,34,.26)"><span>إجمالي المشتريات</span><b style="color:var(--danger);font-size:16px">' + esc(fmtMoney(spent)) + '</b></div>' +
-        '<div class="tile" style="background:#fffaf2;border-color:rgba(106,66,34,.26)"><span>مدخر في الأهداف</span><b style="color:var(--amber);font-size:16px">' + esc(fmtMoney(saved)) + '</b></div>' +
+        '<div class="tile" style="background:#fffaf2;border-color:rgba(106,66,34,.26)"><span>إجمالي المكافآت</span><b style="color:var(--money-in);font-size:16px">' + esc(fmtMoney(rewards)) + '</b></div>' +
+        '<div class="tile" style="background:#fffaf2;border-color:rgba(106,66,34,.26)"><span>إجمالي المشتريات</span><b style="color:var(--money-out);font-size:16px">' + esc(fmtMoney(spent)) + '</b></div>' +
+        '<div class="tile" style="background:#fffaf2;border-color:rgba(106,66,34,.26)"><span>مدخر في الأهداف</span><b style="color:var(--money-saved);font-size:16px">' + esc(fmtMoney(saved)) + '</b></div>' +
         '<div class="tile" style="background:#fffaf2;border-color:rgba(106,66,34,.26)"><span>طلبات تحويل مسجلة</span><b style="font-size:16px">' + transfers + '</b></div>' +
       '</div>' +
     '</div>' +
@@ -3594,9 +3621,9 @@ function barChartSvg(series, opts) {
   });
   return '<svg class="chart" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="' + esc(o.label || 'رسم بياني') + '">' +
     '<defs><linearGradient id="gBar" x1="0" y1="0" x2="0" y2="1">' +
-    '<stop offset="0" stop-color="#a9702f"/><stop offset="1" stop-color="#6a4222"/></linearGradient>' +
+    '<stop class="stop-a" offset="0" stop-color="#a9702f"/><stop class="stop-b" offset="1" stop-color="#6a4222"/></linearGradient>' +
     '<linearGradient id="gArea" x1="0" y1="0" x2="0" y2="1">' +
-    '<stop offset="0" stop-color="rgba(138,90,48,.32)"/><stop offset="1" stop-color="rgba(138,90,48,0)"/></linearGradient></defs>' +
+    '<stop class="stop-c" offset="0" stop-color="rgba(138,90,48,.32)"/><stop class="stop-d" offset="1" stop-color="rgba(138,90,48,0)"/></linearGradient></defs>' +
     '<line class="grid-line" x1="' + pad + '" y1="' + (h - bottom) + '" x2="' + (w - pad) + '" y2="' + (h - bottom) + '"></line>' +
     bars + '</svg>';
 }
@@ -3615,7 +3642,7 @@ function lineChartSvg(series) {
   });
   const line = pts.map((p, i) => (i === 0 ? 'M' : 'L') + p.x.toFixed(1) + ' ' + p.y.toFixed(1)).join(' ');
   const area = line + ' L' + pts[pts.length - 1].x.toFixed(1) + ' ' + (h - 20) + ' L' + pts[0].x.toFixed(1) + ' ' + (h - 20) + ' Z';
-  const dots = pts.map((p) => '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="2.6" fill="#8a5a30"></circle>').join('');
+  const dots = pts.map((p) => '<circle class="dot" cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="2.6" fill="#8a5a30"></circle>').join('');
   const labels = pts.filter((p, i) => i % 2 === 0 || i === pts.length - 1)
     .map((p) => '<text class="lbl" x="' + p.x.toFixed(1) + '" y="' + (h - 4) + '" text-anchor="middle">' + esc(p.label) + '</text>').join('');
   return '<svg class="chart" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="تطور الرصيد">' +
@@ -4136,6 +4163,13 @@ function settingsScreen() {
   '</section>';
 }
 
+HANDLERS['toggle-theme'] = function () {
+  const next = themeNow() === 'night' ? 'light' : 'night';
+  applyTheme(next);
+  commit('theme', function () { state.settings.theme = next; });
+  toast(next === 'night' ? 'الوضع الليلي' : 'الوضع النهاري', 'info');
+};
+
 HANDLERS['toggle-sound'] = function () {
   let on = true;
   commit('sound', function () {
@@ -4354,6 +4388,8 @@ function isStandalone() {
 function showInstallBanner() {
   const banner = $('#installBanner');
   if (!banner) return;
+  /* the browser can fire beforeinstallprompt before the state has loaded */
+  if (!state) return;
   if (isStandalone() || state.settings.installDismissed || !deferredInstall) {
     banner.hidden = true;
     return;
@@ -4491,6 +4527,7 @@ async function boot() {
     console.error('[Engaz] load failed', err);
   }
   state = migrate(saved);
+  applyTheme(state.settings.theme === 'night' ? 'night' : 'light');
   if (!Array.isArray(state.transfers)) state.transfers = [];
   if (!state.dueNotified) state.dueNotified = {};
   booted = true;
