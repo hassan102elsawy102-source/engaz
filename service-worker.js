@@ -2,7 +2,7 @@
    Caches the app shell so the app opens and works offline.
    Bump CACHE_VERSION whenever the shell files change. */
 
-const CACHE_VERSION = 'engaz-v1.9.1';
+const CACHE_VERSION = 'engaz-v1.10.0';
 const SHELL = [
   './',
   './index.html',
@@ -25,7 +25,26 @@ const SHELL = [
   './assets/voice/line-7.mp3',
   './assets/voice/line-8.mp3',
   './assets/voice/line-9.mp3',
-  './assets/voice/line-10.mp3'
+  './assets/voice/line-10.mp3',
+  /* his photos, one behind the countdown each time the focus screen opens */
+  './assets/photos/photo-1.jpg',
+  './assets/photos/photo-2.jpg',
+  './assets/photos/photo-3.jpg',
+  './assets/photos/photo-4.jpg',
+  './assets/photos/photo-5.jpg',
+  './assets/photos/photo-6.jpg',
+  './assets/photos/photo-7.jpg',
+  './assets/photos/photo-8.jpg',
+  './assets/photos/photo-9.jpg',
+  './assets/photos/photo-10.jpg',
+  './assets/photos/photo-11.jpg',
+  './assets/photos/photo-12.jpg',
+  './assets/photos/photo-13.jpg',
+  './assets/photos/photo-14.jpg',
+  './assets/photos/photo-15.jpg',
+  './assets/photos/photo-16.jpg',
+  './assets/photos/photo-17.jpg',
+  './assets/photos/photo-18.jpg'
 ];
 
 self.addEventListener('install', (event) => {

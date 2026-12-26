@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.9.1',
+  version: '1.10.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -394,6 +394,9 @@ function blankState() {
       voiceSource: 'builtin',       /* 'builtin' = the ten clips, 'custom' = his file */
       lastVoiceId: null,            /* so the same clip never plays twice in a row */
       customVoice: null,            /* { name, size, type, addedAt } — the file itself is in IndexedDB */
+      focusPhotoSource: 'builtin',  /* 'builtin' = his photos, 'custom' = his own photo from the device */
+      lastPhotoId: null,            /* so the same photo never shows twice in a row */
+      customPhoto: null,            /* { name, size, type, addedAt } — the file itself is in IndexedDB */
       widgets: DEFAULT_WIDGETS.slice(),
       pomoMinutes: POMO.defaultMinutes
     },
@@ -422,6 +425,10 @@ function migrate(saved) {
   if (!merged.settings.customVoice || typeof merged.settings.customVoice !== 'object') merged.settings.customVoice = null;
   /* no file saved means the built-in clips, whatever the old state said */
   merged.settings.voiceSource = (merged.settings.voiceSource === 'custom' && merged.settings.customVoice) ? 'custom' : 'builtin';
+  /* the focus screen's photo: his own file, or one of the bundled photos */
+  if (typeof merged.settings.lastPhotoId !== 'string') merged.settings.lastPhotoId = null;
+  if (!merged.settings.customPhoto || typeof merged.settings.customPhoto !== 'object') merged.settings.customPhoto = null;
+  merged.settings.focusPhotoSource = (merged.settings.focusPhotoSource === 'custom' && merged.settings.customPhoto) ? 'custom' : 'builtin';
   /* the chosen session length lives in settings, so the tab and the widget
      always agree on it and it survives a reload */
   const pm = Math.round(Number(merged.settings.pomoMinutes));
@@ -1287,6 +1294,136 @@ async function saveCustomVoice(file) {
   render();
 }
 
+/* ------------------------ the photos behind the focus screen --------------
+   His own photos, one per opening of the full-screen focus view. They are
+   plain jpgs in assets/photos (1280px on the long edge, about 1.2 MB for all of
+   them) and are cached with the app shell, so they open offline. One is picked
+   at random and never the same one twice in a row — unless he has picked a
+   photo from his own device, which shows instead.
+*/
+
+const PHOTOS = {
+  list: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].map(function (n) {
+    return { id: 'ph' + n, src: 'assets/photos/photo-' + n + '.jpg' };
+  }),
+  storeKey: 'focus-photo',             /* his own photo, in IndexedDB */
+  maxBytes: 25 * 1024 * 1024
+};
+
+const Photos = (function () {
+  let customUrl = null;      /* object URL for his photo, built once */
+  let loading = null;        /* the in-flight read, so it is never read twice */
+
+  function settings() { return (state && state.settings) || {}; }
+  function hasCustom() { return !!settings().customPhoto; }
+  function usingCustom() { return hasCustom() && settings().focusPhotoSource === 'custom'; }
+
+  function dropCustom() {
+    if (customUrl) { try { URL.revokeObjectURL(customUrl); } catch (e) {} }
+    customUrl = null;
+  }
+
+  /** read his photo once, so opening the focus screen has no delay */
+  function warm() {
+    if (!hasCustom()) { dropCustom(); return Promise.resolve(null); }
+    if (customUrl) return Promise.resolve(customUrl);
+    if (loading) return loading;
+    loading = EngazStorage.getBlob(PHOTOS.storeKey).then(function (blob) {
+      loading = null;
+      if (!blob) return null;
+      dropCustom();
+      customUrl = URL.createObjectURL(blob);
+      return customUrl;
+    }).catch(function (err) {
+      loading = null;
+      console.warn('[Engaz] the chosen photo could not be read', err);
+      return null;
+    });
+    return loading;
+  }
+
+  /** one of the photos at random, never the same one twice in a row */
+  function pick() {
+    const last = settings().lastPhotoId;
+    const pool = PHOTOS.list.filter(function (p) { return p.id !== last; });
+    const list = pool.length ? pool : PHOTOS.list;
+    return list[Math.floor(Math.random() * list.length)];
+  }
+
+  function builtin() {
+    const photo = pick();
+    try { commit('focus-photo', function () { state.settings.lastPhotoId = photo.id; }); } catch (e) {}
+    return { kind: 'builtin', id: photo.id, url: photo.src };
+  }
+
+  /** the photo this opening of the focus screen shows: { kind, url } */
+  function choose() {
+    if (!usingCustom()) return Promise.resolve(builtin());
+    return warm().then(function (url) {
+      if (url) return { kind: 'custom', url: url };
+      return builtin();   /* the file is gone: his photos still work */
+    });
+  }
+
+  return { choose: choose, warm: warm, pick: pick, dropCustom: dropCustom,
+    hasCustom: hasCustom, usingCustom: usingCustom };
+})();
+
+/** one hidden file input for the focus photo, shared by every button */
+function photoInput() {
+  let el = document.getElementById('focusPhotoInput');
+  if (!el) {
+    el = document.createElement('input');
+    el.type = 'file';
+    el.id = 'focusPhotoInput';
+    el.accept = 'image/*';
+    el.hidden = true;
+    document.body.appendChild(el);
+  }
+  return el;
+}
+
+/** his own photo, from the device: checked, stored locally, then shown in the focus view */
+async function saveCustomFocusPhoto(file) {
+  if (!file) return;
+  const looksImage = (file.type && file.type.indexOf('image/') === 0) ||
+    /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(file.name || '');
+  if (!looksImage) { toast('الملف ده مش صورة', 'error'); return; }
+  if (file.size > PHOTOS.maxBytes) { toast('الصورة كبيرة — اختار صورة أقل من ٢٥ ميجا', 'error'); return; }
+  /* a file the browser cannot decode (a heic from a phone, say) would leave a
+     black screen, so it is checked before it is saved */
+  const testUrl = URL.createObjectURL(file);
+  const decodes = await new Promise(function (resolve) {
+    const img = new Image();
+    img.onload = function () { resolve(img.naturalWidth > 0); };
+    img.onerror = function () { resolve(false); };
+    img.src = testUrl;
+  });
+  URL.revokeObjectURL(testUrl);
+  if (!decodes) { toast('الصورة دي مش قابلة للعرض — جرّب صورة تانية', 'error'); return; }
+  try {
+    await EngazStorage.setBlob(PHOTOS.storeKey, file);
+  } catch (err) {
+    console.error('[Engaz] could not store the chosen photo', err);
+    toast('مش قادر أحفظ الصورة على الجهاز', 'error');
+    return;
+  }
+  commit('focus-photo-file', function () {
+    state.settings.customPhoto = {
+      name: String(file.name || 'صورة من الجهاز').slice(0, 80),
+      size: file.size || 0,
+      type: file.type || '',
+      addedAt: new Date().toISOString()
+    };
+    state.settings.focusPhotoSource = 'custom';
+  });
+  Photos.dropCustom();
+  Photos.warm();
+  toast('صورتك اتحفظت على الجهاز — هتظهر في شاشة التركيز', 'success');
+  render();
+  Focus.refresh();
+}
+
 /* --------------------------------- toast -------------------------------- */
 
 const TOAST_ICONS = { success: 'i-check', error: 'i-x', info: 'i-bell' };
@@ -1357,6 +1494,172 @@ function confirmDialog(opts) {
     });
   });
 }
+
+/* ----------------------------- focus screen ------------------------------
+   A photo of his fills the screen edge to edge (cover, no letterboxing, and it
+   runs under the notch) with the countdown in the middle of it over a soft dark
+   scrim, plus the session controls and a close button. It is a layer over the
+   app, not a route: the Pomo screen underneath keeps working, the same 250ms
+   tick drives both clocks, a session that runs out pays exactly once, and
+   rotating the device only re-flows the layer.
+*/
+
+const Focus = (function () {
+  let root = null;        /* the overlay, while it is open */
+  let controlsKey = '';   /* the buttons are rebuilt only when they change */
+  let done = null;        /* { minutes, reward } right after a session ends */
+
+  function isOpen() { return !!root; }
+
+  function clockText() { return done ? '00:00' : pomoClock(pomoDisplayMs()); }
+
+  function subText() {
+    const p = state.pomo;
+    if (done) return 'خلصت الجلسة · ' + fmtMoney(done.reward) + ' في الرصيد';
+    if (p.status === 'running') return 'ركّز في اللي قدامك';
+    if (p.status === 'paused') return 'وقفت مؤقتًا · ' + pomoSessionMinutes() + ' دقيقة';
+    return pomoLength() + ' دقيقة · مكافأتها ' + fmtMoney(pomoPayFor(pomoLength()));
+  }
+
+  function controlsHtml() {
+    const p = state.pomo;
+    if (p.status === 'running') {
+      return '<button class="btn btn-primary" data-act="pomo-pause"><svg class="ico"><use href="#i-clock"/></svg> إيقاف مؤقت</button>' +
+        '<button class="btn btn-ghost" data-act="pomo-reset">إلغاء</button>';
+    }
+    if (p.status === 'paused') {
+      return '<button class="btn btn-primary" data-act="pomo-start"><svg class="ico"><use href="#i-timer"/></svg> كمّل الجلسة</button>' +
+        '<button class="btn btn-ghost" data-act="pomo-reset">إلغاء</button>';
+    }
+    return '<button class="btn btn-primary" data-act="pomo-start"><svg class="ico"><use href="#i-timer"/></svg> ابدأ جلسة ' +
+      pomoLength() + ' دقيقة</button>';
+  }
+
+  function linksHtml() {
+    return '<button class="focus-link" data-act="focus-shuffle"><svg class="ico"><use href="#i-photo"/></svg> صورة تانية</button>' +
+      '<button class="focus-link" data-act="pick-focus-photo"><svg class="ico"><use href="#i-plus"/></svg> صورة من جهازك</button>' +
+      (Photos.usingCustom()
+        ? '<button class="focus-link" data-act="focus-use-builtin">رجّع صورك</button>'
+        : '') +
+      (Photos.hasCustom()
+        ? '<button class="focus-link" data-act="focus-remove-custom">امسح صورتك</button>'
+        : '');
+  }
+
+  function markup() {
+    return '' +
+      '<div class="focus-photo" id="focusPhoto"></div>' +
+      '<div class="focus-scrim"></div>' +
+      '<div class="focus-top">' +
+        '<button class="focus-btn" data-act="focus-close" aria-label="إغلاق شاشة التركيز"><svg class="ico"><use href="#i-x"/></svg></button>' +
+      '</div>' +
+      '<div class="focus-center">' +
+        '<div class="focus-clock" id="focusClock" dir="ltr">' + clockText() + '</div>' +
+        '<div class="focus-sub" id="focusSub">' + esc(subText()) + '</div>' +
+      '</div>' +
+      '<div class="focus-bottom">' +
+        '<div class="focus-controls" id="focusControls">' + controlsHtml() + '</div>' +
+        '<div class="focus-links" id="focusLinks">' + linksHtml() + '</div>' +
+      '</div>' +
+      '<div class="focus-progress"><i id="focusBar"></i></div>';
+  }
+
+  /** put the chosen photo on the layer, faded in once it has actually loaded */
+  function paint() {
+    Photos.choose().then(function (next) {
+      if (!root) return;
+      const layer = $('#focusPhoto');
+      if (!layer) return;
+      layer.classList.remove('on');
+      const img = new Image();
+      img.onload = function () {
+        const live = $('#focusPhoto');
+        if (!root || !live) return;
+        live.style.backgroundImage = 'url("' + next.url + '")';
+        requestAnimationFrame(function () { live.classList.add('on'); });
+      };
+      img.onerror = function () {
+        console.warn('[Engaz] the focus photo did not load', next.url);
+      };
+      img.src = next.url;
+      sync(true);
+    });
+  }
+
+  function open() {
+    if (root) return;
+    const stale = $('#focusView');
+    if (stale) stale.remove();
+    root = document.createElement('div');
+    root.className = 'focus-view';
+    root.id = 'focusView';
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-modal', 'true');
+    root.setAttribute('aria-label', 'شاشة التركيز');
+    root.innerHTML = markup();
+    document.body.appendChild(root);
+    document.documentElement.classList.add('focus-open');
+    done = null;
+    controlsKey = '';
+    paint();
+    sync(true);
+  }
+
+  function close() {
+    if (!root) return;
+    const el = root;
+    root = null;
+    done = null;
+    document.documentElement.classList.remove('focus-open');
+    el.classList.add('out');
+    setTimeout(function () { el.remove(); }, 220);
+  }
+
+  /** another photo from his own set */
+  function shuffle() {
+    if (!root) return;
+    done = null;
+    paint();
+  }
+
+  /** re-read the photo after he picks, changes or removes one */
+  function refresh() {
+    if (!root) return;
+    done = null;
+    paint();
+  }
+
+  /** a session that ran out, while the focus screen is up */
+  function celebrate(minutes, reward) {
+    if (!root) return;
+    done = { minutes: minutes, reward: reward };
+    sync(true);
+  }
+
+  function sync(force) {
+    if (!root) return;
+    /* a new session clears the payoff line of the one that just ended */
+    if (done && state.pomo.status !== 'idle') done = null;
+    const clock = $('#focusClock');
+    if (clock) clock.textContent = clockText();
+    const sub = $('#focusSub');
+    if (sub) sub.textContent = subText();
+    const bar = $('#focusBar');
+    if (bar) bar.style.width = ((done ? 1 : pomoProgress(pomoDisplayMs())) * 100).toFixed(1) + '%';
+    const key = [state.pomo.status, pomoLength(), done ? 'done' : '',
+      Photos.usingCustom() ? 'custom' : (Photos.hasCustom() ? 'file' : 'builtin')].join('|');
+    if (force || key !== controlsKey) {
+      controlsKey = key;
+      const box = $('#focusControls');
+      if (box) box.innerHTML = controlsHtml();
+      const links = $('#focusLinks');
+      if (links) links.innerHTML = linksHtml();
+    }
+  }
+
+  return { open: open, close: close, shuffle: shuffle, refresh: refresh,
+    celebrate: celebrate, sync: sync, isOpen: isOpen };
+})();
 
 /* ------------------------------- form utils ----------------------------- */
 
@@ -1541,6 +1844,7 @@ function render() {
   });
   renderNotifBadge();
   window.scrollTo(0, Math.min(scrollY, 4));
+  Focus.sync();   /* a re-render must not leave the full-screen timer stale */
   if (typeof afterRender === 'function') afterRender(currentRoute);
 }
 
@@ -1850,6 +2154,20 @@ document.addEventListener('change', function (ev) {
   const file = ev.target.files && ev.target.files[0];
   ev.target.value = '';
   if (file) saveCustomVoice(file);
+});
+/* his own photo, picked from the device, for the full-screen focus view */
+document.addEventListener('change', function (ev) {
+  if (!ev.target || ev.target.id !== 'focusPhotoInput') return;
+  const file = ev.target.files && ev.target.files[0];
+  ev.target.value = '';
+  if (file) saveCustomFocusPhoto(file);
+});
+/* Esc closes the focus view (a dialog over it closes first) */
+document.addEventListener('keydown', function (ev) {
+  if (ev.key !== 'Escape' || !Focus.isOpen()) return;
+  const modal = $('#modalRoot');
+  if (modal && !modal.hidden) return;
+  Focus.close();
 });
 document.addEventListener('change', function (ev) {
   if (!ev.target || ev.target.id !== 'pomoRange') return;
@@ -2298,6 +2616,7 @@ function pomoFinish() {
     toast('خلصت ' + minutes + ' دقيقة تركيز! +' + fmtMoney(paid) + ' في الرصيد', 'success');
     /* the chime rings first, then the voice clip, so the two do not talk over each other */
     Voice.playSessionEnd(700);
+    Focus.celebrate(minutes, paid);   /* the full-screen timer shows the payoff too */
   }
   if (currentRoute === 'pomo' || currentRoute === 'home') render();
 }
@@ -2326,6 +2645,7 @@ function pomoTick() {
     const c = 2 * Math.PI * r;
     wBar.setAttribute('stroke-dashoffset', (c * (1 - pomoProgress(ms))).toFixed(1));
   }
+  Focus.sync();   /* the full-screen timer follows the same tick, when it is open */
 }
 
 let pomoTimer = null;
@@ -2397,6 +2717,8 @@ function pomoScreen() {
   const len = pomoLength();
   const sessionMin = pomoSessionMinutes();
   const sessionPay = p.rewardCents || pomoPayFor(sessionMin);
+  const ownPhoto = state.settings.customPhoto;
+  const photoActive = Photos.usingCustom();
   return '' +
   '<section class="screen">' +
     '<div class="between">' +
@@ -2420,6 +2742,33 @@ function pomoScreen() {
         (p.status !== 'idle' ? '<button class="btn btn-ghost btn-block" data-act="pomo-reset">إلغاء الجلسة</button>' : '') +
       '</div>' +
       '<p class="tiny muted" style="text-align:center;margin-top:10px">الجلسة بتتحسب بس لما وقتها يخلص كامل. لو ألغيتها أو قفلت التطبيق قبل كده، مش بتاخد حاجة.</p>' +
+    '</div>' +
+
+    /* the full-screen focus view: one of his photos, the countdown in the middle */
+    '<div class="card">' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-photo"/></svg> شاشة التركيز</h3>' +
+        '<span class="chip ' + (photoActive ? 'green' : 'outline') + '">' + (photoActive ? 'صورتك' : 'صورك') + '</span></div>' +
+      '<p class="tiny muted">صورة من صورك بتملا الشاشة كلها، والعدّاد في نصّها. كل مرة تفتحها بتجيلك صورة عشوائية — ومفيش صورة بتتكرر ورا اللي قبلها.</p>' +
+      '<button class="btn btn-primary btn-block" style="margin-top:10px" data-act="open-focus">' +
+        '<svg class="ico"><use href="#i-photo"/></svg> افتح شاشة التركيز</button>' +
+      (ownPhoto
+        ? '<div class="focus-file' + (photoActive ? ' active' : '') + '">' +
+            '<span class="focus-file-ico"><svg class="ico"><use href="#i-photo"/></svg></span>' +
+            '<div class="focus-file-txt">' +
+              '<b class="sm ellipsis">' + esc(ownPhoto.name) + '</b>' +
+              '<span class="tiny muted">' + fmtFileSize(ownPhoto.size) + ' · ' + (photoActive ? 'بتظهر في شاشة التركيز' : 'محفوظة على الجهاز، مش شغالة') + '</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="btn-row" style="margin-top:8px;flex-wrap:wrap">' +
+            (photoActive
+              ? '<button class="btn btn-ghost btn-sm" data-act="focus-use-builtin">رجّع صورك</button>'
+              : '<button class="btn btn-ghost btn-sm" data-act="focus-use-custom">استخدم صورتك</button>') +
+            '<button class="btn btn-ghost btn-sm" data-act="focus-remove-custom">امسح صورتك</button>' +
+          '</div>'
+        : '') +
+      '<button class="btn btn-ghost btn-block btn-sm" style="margin-top:8px" data-act="pick-focus-photo">' +
+        '<svg class="ico"><use href="#i-photo"/></svg> ' + (ownPhoto ? 'غيّر الصورة من جهازك' : 'اختار صورة من جهازك') + '</button>' +
+      '<p class="tiny muted" style="margin-top:8px">صورتك بتفضل على جهازك بس — مش بتترفع على أي سيرفر.</p>' +
     '</div>' +
 
     (idle ? pomoLengthCard(len) :
@@ -2506,6 +2855,56 @@ HANDLERS['pomo-toggle'] = function () {
     if (state.pomo.status === 'running') pomoPause(); else pomoStart();
     render();
   } catch (err) { handleError(err); }
+};
+
+/* ------------------------- the full-screen focus view -------------------- */
+HANDLERS['open-focus'] = function () {
+  try {
+    Sound.play('tap');
+    Focus.open();
+  } catch (err) { handleError(err); }
+};
+
+HANDLERS['focus-close'] = function () { Focus.close(); };
+
+HANDLERS['focus-shuffle'] = function () { Focus.shuffle(); };
+
+HANDLERS['pick-focus-photo'] = function () { photoInput().click(); };
+
+HANDLERS['focus-use-custom'] = function () {
+  if (!state.settings.customPhoto) return;
+  commit('focus-photo-source', function () { state.settings.focusPhotoSource = 'custom'; });
+  Photos.warm();
+  toast('صورتك هي اللي هتظهر في شاشة التركيز', 'success');
+  render();
+  Focus.refresh();
+};
+
+HANDLERS['focus-use-builtin'] = function () {
+  commit('focus-photo-source', function () { state.settings.focusPhotoSource = 'builtin'; });
+  toast('رجعت لصورك — كل مرة صورة عشوائية', 'info');
+  render();
+  Focus.refresh();
+};
+
+HANDLERS['focus-remove-custom'] = function () {
+  confirmDialog({
+    title: 'تمسح صورتك؟',
+    message: 'الصورة هتتشال من الجهاز، وشاشة التركيز هترجع لصورك.',
+    confirmText: 'امسح',
+    danger: true
+  }).then(function (ok) {
+    if (!ok) return;
+    commit('focus-photo-remove', function () {
+      state.settings.customPhoto = null;
+      state.settings.focusPhotoSource = 'builtin';
+    });
+    Photos.dropCustom();
+    EngazStorage.delBlob(PHOTOS.storeKey).catch(function () {});
+    toast('اتمسحت الصورة', 'success');
+    render();
+    Focus.refresh();
+  });
 };
 
 HANDLERS['widgets'] = function () {

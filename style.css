@@ -869,3 +869,103 @@ ul,ol{margin:0;padding:0;list-style:none}
   .store-grid{grid-template-columns:repeat(3,1fr)}
   .ach-grid{grid-template-columns:repeat(3,1fr)}
 }
+
+/* ==========================================================================
+   1.10 — شاشة التركيز: صورة كاملة والعدّاد في نصّها
+   ========================================================================== */
+
+html.focus-open,html.focus-open body{overflow:hidden}
+/* the toasts move to the top while the photo is up, so they never sit on the
+   session controls at the bottom */
+html.focus-open .toast-wrap{bottom:auto;top:calc(66px + var(--safe-t))}
+
+.focus-view{
+  position:fixed;inset:0;z-index:88;overflow:hidden;background:#07070a;
+  display:flex;flex-direction:column;justify-content:space-between;
+  padding:calc(14px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right))
+          calc(14px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
+  animation:focusIn .26s ease;
+}
+.focus-view.out{animation:focusOut .2s ease forwards}
+@keyframes focusIn{from{opacity:0}to{opacity:1}}
+@keyframes focusOut{from{opacity:1}to{opacity:0}}
+
+/* the photo fills the screen: cover, centred, never letterboxed */
+.focus-photo{
+  position:absolute;inset:0;background-size:cover;background-position:center;background-repeat:no-repeat;
+  opacity:0;transform:scale(1.04);transition:opacity .5s ease,transform 7s ease;
+}
+.focus-photo.on{opacity:1;transform:scale(1)}
+
+/* a soft dark scrim: darkest in the middle, where the numbers sit */
+.focus-scrim{
+  position:absolute;inset:0;pointer-events:none;
+  background:
+    radial-gradient(ellipse 74% 60% at 50% 50%, rgba(0,0,0,.86) 0%, rgba(0,0,0,.66) 40%, rgba(0,0,0,.3) 72%, rgba(0,0,0,.08) 100%),
+    linear-gradient(180deg, rgba(0,0,0,.48) 0%, rgba(0,0,0,.12) 26%, rgba(0,0,0,.2) 62%, rgba(0,0,0,.64) 100%);
+}
+
+.focus-top{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.focus-btn{
+  width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:#fff;
+  background:rgba(10,10,14,.46);border:1px solid rgba(255,255,255,.2);
+  transition:transform .12s ease,background .15s ease;
+}
+.focus-btn:active{transform:scale(.93);background:rgba(10,10,14,.72)}
+.focus-btn .ico{width:20px;height:20px}
+
+/* the countdown is centred on the photo itself, not in the space left over
+   between the buttons, so it reads as the middle of the screen at any size */
+.focus-center{
+  position:absolute;inset:0;z-index:2;pointer-events:none;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
+}
+.focus-clock{
+  font-size:clamp(56px,min(26vw,34vh),220px);font-weight:800;line-height:1;letter-spacing:2px;
+  color:#fff;font-variant-numeric:tabular-nums;
+  text-shadow:0 2px 22px rgba(0,0,0,.7),0 0 70px rgba(0,0,0,.55);
+}
+.focus-sub{
+  font-size:clamp(12.5px,1.8vmin,17px);font-weight:800;color:rgba(255,255,255,.96);
+  text-align:center;padding:4px 13px;border-radius:99px;
+  background:rgba(8,8,12,.42);border:1px solid rgba(255,255,255,.1);
+  text-shadow:0 1px 10px rgba(0,0,0,.7);
+}
+
+.focus-bottom{position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;gap:10px}
+.focus-controls{display:flex;gap:8px;width:100%;max-width:440px}
+.focus-controls .btn{flex:1;min-height:46px}
+.focus-controls .btn-ghost{background:rgba(10,10,14,.5);border-color:rgba(255,255,255,.22);color:#fff}
+.focus-links{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.focus-link{
+  display:inline-flex;align-items:center;gap:6px;padding:8px 13px;border-radius:99px;
+  font-size:12.5px;font-weight:700;color:#fff;
+  background:rgba(10,10,14,.46);border:1px solid rgba(255,255,255,.18);
+}
+.focus-link:active{background:rgba(10,10,14,.72)}
+.focus-link .ico{width:15px;height:15px}
+
+.focus-progress{position:absolute;inset-inline:0;bottom:0;height:3px;background:rgba(255,255,255,.12);z-index:2}
+.focus-progress i{display:block;height:100%;width:0;background:var(--red);transition:width .3s linear}
+
+/* his own photo, inside the focus card on the Pomo screen */
+.focus-file{
+  display:flex;align-items:center;gap:10px;margin-top:10px;padding:10px 12px;
+  background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-sm);
+}
+.focus-file.active{border-color:rgba(255,45,45,.4);background:var(--red-soft)}
+.focus-file-ico{
+  width:34px;height:34px;flex:0 0 auto;display:grid;place-items:center;
+  border-radius:10px;background:var(--surface-3);color:var(--red);
+}
+.focus-file-ico .ico{width:17px;height:17px}
+.focus-file-txt{min-width:0;display:flex;flex-direction:column;gap:1px}
+.focus-file-txt b{display:block}
+
+/* a short screen (a phone on its side): smaller numbers so the controls fit */
+@media (max-height:430px){
+  .focus-clock{font-size:clamp(44px,min(20vw,27vh),140px)}
+  .focus-sub{font-size:11.5px}
+  .focus-controls .btn{min-height:40px;font-size:13px}
+  .focus-bottom{gap:6px}
+}
