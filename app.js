@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.12.0',
+  version: '1.12.1',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -1890,9 +1890,9 @@ function homeScreen() {
         '<div class="balance-label"><svg class="ico ico-sm"><use href="#i-wallet"/></svg> الرصيد المتاح</div>' +
         '<div class="balance-value">' + esc(fmtMoney(state.wallet.balance, { currency: false })) + ' <span class="cur">' + APP.currency + '</span></div>' +
         '<div class="balance-meta">' +
-          '<div><span>إجمالي المكتسب</span><b style="color:var(--green)">' + esc(fmtMoney(state.wallet.totalEarned)) + '</b></div>' +
-          '<div><span>إجمالي المشتريات</span><b style="color:var(--danger)">' + esc(fmtMoney(state.wallet.totalSpent)) + '</b></div>' +
-          '<div><span>مدخر</span><b style="color:var(--amber)">' + esc(fmtMoney(state.wallet.totalSaved)) + '</b></div>' +
+          '<div><span>إجمالي المكتسب</span><b style="color:#cfe8d2">' + esc(fmtMoney(state.wallet.totalEarned)) + '</b></div>' +
+          '<div><span>إجمالي المشتريات</span><b style="color:#f6cabd">' + esc(fmtMoney(state.wallet.totalSpent)) + '</b></div>' +
+          '<div><span>مدخر</span><b style="color:#f4dca8">' + esc(fmtMoney(state.wallet.totalSaved)) + '</b></div>' +
         '</div>' +
       '</div>' +
       '<div class="hero-xp">' +

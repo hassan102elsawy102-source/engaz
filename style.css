@@ -299,8 +299,8 @@ ul,ol{margin:0;padding:0;list-style:none}
 .hero{
   position:relative;overflow:hidden;border-radius:22px;padding:18px;
   background:
-    radial-gradient(140% 120% at 100% 0%, rgba(255,224,176,.30), transparent 55%),
-    linear-gradient(160deg,#8f6034 0%, #6a4222 72%);
+    radial-gradient(140% 120% at 100% 0%, rgba(255,224,176,.12), transparent 55%),
+    linear-gradient(160deg,#7d4f28 0%, #5c3719 72%);
   border:1px solid rgba(106,66,34,.55);
   box-shadow:0 14px 34px rgba(84,56,28,.24);
   color:var(--cream);
@@ -334,7 +334,7 @@ ul,ol{margin:0;padding:0;list-style:none}
 .hero-actions .btn{flex:1;min-height:42px;font-size:13px}
 /* the balance card is the one deep brown surface: its own text and buttons stay cream */
 .hero .hi,.hero .sub,.hero .balance-label,.hero .balance-meta span,
-.hero .xp-head,.hero .balance-value .cur{color:rgba(255,247,233,.80)}
+.hero .xp-head,.hero .balance-value .cur{color:rgba(255,247,233,.90)}
 .hero .name,.hero .balance-value,.hero .balance-meta b{color:var(--cream)}
 .hero-actions .btn-primary{
   background:linear-gradient(180deg,#fffaf2,#f2e3c9);color:#4a3018;border-color:transparent;
