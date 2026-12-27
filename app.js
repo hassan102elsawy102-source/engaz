@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.16.2',
+  version: '1.16.3',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -27,7 +27,7 @@ const SUPERVISOR_HASH = 'bf3533061a190fca9652e19fc0ebbbf35585c6b6fbbaa8a1c44e230
 
 /* الفيدباك بيروح على الإيميل ده من تطبيق الإيميل اللي على جهاز المستخدم —
    مفيش سيرفر بيستقبل حاجة، ومفيش بيانات بتطلع من الجهاز غير لما هو يبعت. */
-const FEEDBACK_EMAIL = 'hassanelsawy2008@gmail.com';
+const FEEDBACK_EMAIL = 'hassan102elsawy@gmail.com';
 
 const CATEGORIES = [
   { id: 'study',  name: 'دراسة',       emoji: '📚', tone: 'blue'   },
