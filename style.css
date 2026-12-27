@@ -661,20 +661,34 @@ ul,ol{margin:0;padding:0;list-style:none}
    instead of one stretched column, and the lists get a wider measure */
 @media (min-width:760px) and (orientation:landscape){
   .screen{max-width:860px}
+  /*
+     Two columns that flow instead of a row grid: with a grid, every row is as
+     tall as its tallest card, so a short card left a hole under it and the page
+     read as loose, uneven blocks. Columns fill top to bottom, so the cards sit
+     at one steady 14px rhythm with no holes. The wide bands (header row, the
+     balance hero, the widget strip, the tiles) span both columns.
+  */
   .view[data-route="home"] .screen,
   .view[data-route="pomo"] .screen,
   .view[data-route="settings"] .screen,
   .view[data-route="stats"] .screen,
   .view[data-route="wallet"] .screen,
   .view[data-route="more"] .screen{
-    display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
-    gap:16px;align-items:start;max-width:none;
+    display:block;columns:2;column-gap:14px;max-width:none;
   }
+  .view .screen > *{break-inside:avoid;-webkit-column-break-inside:avoid;margin:0 0 14px}
+  /* the screen's own title row sits above both columns, not beside one of them */
+  .view .screen > div:first-child:not(.card):not(.hero):not(.widgets-block){column-span:all;-webkit-column-span:all}
   .view .screen > .between,
   .view .screen > .hero,
+  .view .screen > .dhikr,
   .view .screen > .tiles,
-  .view .screen > .widgets-block{grid-column:1/-1}
+  .view .screen > .widgets-block,
+  .view .screen > .pomo-len{column-span:all;-webkit-column-span:all}
   .screen > .card,.screen > .pomo-len{min-width:0}
+  .view .screen > *:last-child{margin-bottom:0}
+  /* the widget strip reads as one row of four on a wide screen instead of a 2x2 block */
+  .view .screen .widgets{grid-template-columns:repeat(4,minmax(0,1fr))}
 }
 
 @media (prefers-reduced-motion:reduce){
