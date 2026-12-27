@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.16.3',
+  version: '1.16.4',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -4589,6 +4589,35 @@ HANDLERS['save-name'] = function () {
 */
 const JOIN_RELAY = 'https://formsubmit.co/ajax/' + FEEDBACK_EMAIL;
 
+/* نفس الإشعار، بس بيتسجل كمان في جدول صغير على Supabase عشان صاحب التطبيق يفتح
+   صفحة admin.html ويشوف الأسماء متجمعة بدل إيميل لكل واحد. المفتاح هنا عام
+   بطبيعته، والكتابة مسموحة بس من خلال دالة على السيرفر بتتحقق من السر ده،
+   والقراءة مقفولة على حساب صاحب التطبيق وحده. */
+const JOINS_API = 'https://tzmlbkcwmpektzzsvbza.supabase.co';
+const JOINS_KEY = 'sb_publishable_KrYyPik6ORUH_Tl80LdMRw_-Amckzt6';
+const JOINS_SECRET = 'a2090d32f24c22752ac0c231cf6b9c2c';
+
+function recordJoin(name) {
+  try {
+    fetch(JOINS_API + '/rest/v1/rpc/record_join', {
+      method: 'POST',
+      mode: 'cors',
+      headers: {
+        'apikey': JOINS_KEY,
+        'Authorization': 'Bearer ' + JOINS_KEY,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        p_name: name,
+        p_app: APP.version,
+        p_device: String(navigator.userAgent || '').slice(0, 160),
+        p_secret: JOINS_SECRET
+      }),
+      keepalive: true
+    }).catch(function () {});
+  } catch (err) { /* الإشعار مش مهم للدرجة اللي توقف التطبيق */ }
+}
+
 function notifyNewUser(name) {
   try {
     const body = new URLSearchParams({
@@ -4865,7 +4894,10 @@ function wireWelcome() {
       if (name) state.profile.name = name;
       if (firstJoin) state.settings.joinNotified = true;
     });
-    if (firstJoin) notifyNewUser(name);
+    if (firstJoin) {
+      notifyNewUser(name);   /* الإيميل زي ما هو */
+      recordJoin(name);      /* وكمان صف في الجدول اللي بيتقرا من admin.html */
+    }
     closeWelcome();
     render();
     if (name) toast('أهلاً يا ' + name + ' 👋', 'success');
