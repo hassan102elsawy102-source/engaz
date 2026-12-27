@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.16.6',
+  version: '1.16.7',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',

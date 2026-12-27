@@ -27,7 +27,7 @@
   .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px}
   label{display:block;font-size:12.5px;font-weight:700;color:var(--muted);margin-bottom:6px}
   input{
-    width:100%;min-height:46px;padding:10px 12px;border-radius:13px;font-size:15px;
+    width:100%;min-height:46px;padding:10px 12px;border-radius:13px;font-size:16px;
     border:1px solid var(--line);background:#fdf6ea;color:var(--text);direction:ltr;text-align:left;
   }
   button{
@@ -36,6 +36,7 @@
   }
   button.primary{background:var(--brown);border-color:var(--brown);color:#fff8ec;width:100%;margin-top:10px}
   button.ghost{font-size:13px}
+  button:disabled{opacity:.6}
   .note{font-size:12px;color:var(--muted);margin-top:8px}
   .err{color:#b0452f;font-size:13px;margin-top:8px;min-height:18px}
   .row{display:flex;align-items:center;justify-content:space-between;gap:10px}
@@ -54,6 +55,8 @@
   .who span{font-size:12px;color:var(--muted)}
   .empty{text-align:center;color:var(--muted);font-size:13.5px;padding:18px 0}
   .hidden{display:none}
+  details{margin-top:12px}
+  summary{font-size:12.5px;color:var(--muted);cursor:pointer}
 </style>
 </head>
 <body>
@@ -64,11 +67,20 @@
 
 <main>
   <section class="card" id="gate">
-    <label for="email">إيميلك</label>
-    <input id="email" type="email" inputmode="email" autocomplete="email" value="hassan102elsawy@gmail.com" dir="ltr">
-    <button class="primary" id="send">ابعتلي لينك الدخول</button>
-    <p class="note">هنبعتلك لينك على الإيميل ده، تدوس عليه وتدخل على طول. مفيش كلمة سر.</p>
+    <label for="pass">كلمة السر</label>
+    <input id="pass" type="password" inputmode="text" autocomplete="current-password" placeholder="••••••••">
+    <button class="primary" id="go">ادخل</button>
+    <p class="note">كلمة السر مرة واحدة بس — بعد كده الصفحة تفضل مفتوحة على جهازك، مش هتحتاج تدخلها تاني.</p>
     <p class="err" id="err"></p>
+
+    <details id="mailWrap">
+      <summary>أو ابعتلي لينك على الإيميل</summary>
+      <label for="email" style="margin-top:10px">إيميلك</label>
+      <input id="email" type="email" inputmode="email" autocomplete="email" value="hassan102elsawy@gmail.com" dir="ltr">
+      <button class="ghost" id="send" style="width:100%;margin-top:8px">ابعتلي لينك الدخول</button>
+      <p class="note">طريقة احتياطية لو كلمة السر ضاعت. الإيميل المجاني بيسمح ببعتتين في الساعة.</p>
+      <p class="err" id="err3"></p>
+    </details>
   </section>
 
   <section class="card hidden" id="listCard">
@@ -83,18 +95,18 @@
 </main>
 
 <script>
-/* نفس المشروع اللي التطبيق بيسجل فيه. المفتاح ده عام بطبيعته (زي أي موقع)،
-   والقراءة مسموحة بس للايميل اللي تحت — أي حد تاني بيدخل بيفضل شايف صفر أسماء. */
+/* المشروع اللي التطبيق بيسجل فيه. المفتاح ده عام بطبيعته (زي أي موقع)،
+   والأسماء مش بتتقرأ بالمفتاح ده خالص: القراءة مسموحة بس لجلسة صحيحة لصاحب
+   التطبيق، وكلمة السر بتتحقق على سيرفر Supabase نفسه (مشفّرة عندهم، مش هنا).
+   كلمة سر غلط = مفيش جلسة = الصفحة مش بتقدر تقرأ أي اسم. */
 const SUPA = 'https://tzmlbkcwmpektzzsvbza.supabase.co';
 const KEY = 'sb_publishable_KrYyPik6ORUH_Tl80LdMRw_-Amckzt6';
 const OWNER = 'hassan102elsawy@gmail.com';
 const STORE_KEY = 'engaz-admin-session';
 
 const $ = (id) => document.getElementById(id);
-const gate = $('gate'), listCard = $('listCard'), list = $('list'), err = $('err'), err2 = $('err2');
+const gate = $('gate'), listCard = $('listCard'), list = $('list'), err = $('err'), err2 = $('err2'), err3 = $('err3');
 
-/* الجلسة بتتحفظ على الجهاز (مش في التاب) عشان ما يحتاجش لينك جديد كل مرة.
-   اللينك بيتبعت مرة واحدة، وبعدها الـ refresh token بيجدد الجلسة لوحده. */
 function session() {
   try { return JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { return null; }
 }
@@ -104,7 +116,6 @@ function saveSession(s) {
 function clearSession() {
   try { localStorage.removeItem(STORE_KEY); } catch (e) {}
 }
-
 function fmtDate(iso) {
   const d = new Date(iso);
   if (isNaN(d)) return '';
@@ -123,16 +134,49 @@ async function api(path, opts) {
   return { ok: res.ok, status: res.status, body: body };
 }
 
+/* البوابة: كلمة السر بتتبعت لسيرفر Supabase نفسه والتحقق بيحصل هناك،
+   ومفيش أي نسخة منها في الصفحة دي. من غير جلسة صحيحة، قراءة الأسماء
+   بترجع permission denied — يعني كلمة سر غلط = صفر أسماء. */
+async function signIn(pass) {
+  const r = await api('/auth/v1/token?grant_type=password', {
+    method: 'POST',
+    body: JSON.stringify({ email: OWNER, password: String(pass || '') })
+  }).catch(() => ({ ok: false, body: null }));
+  if (r.ok && r.body && r.body.access_token) {
+    saveSession({ access_token: r.body.access_token, refresh_token: r.body.refresh_token });
+    await loadRows();
+    return true;
+  }
+  return false;
+}
+
+async function submitPass() {
+  const pass = String($('pass').value || '');
+  err.textContent = '';
+  if (!pass) { err.textContent = 'اكتب كلمة السر.'; return; }
+  $('go').disabled = true;
+  $('go').textContent = 'بنتأكد…';
+  const ok = await signIn(pass);
+  $('go').disabled = false;
+  $('go').textContent = 'ادخل';
+  if (!ok) {
+    err.style.color = '#b0452f';
+    err.textContent = 'كلمة السر غلط.';
+    $('pass').value = '';
+  }
+}
+
+/* الطريقة الاحتياطية: لينك على الإيميل (لو كلمة السر ضاعت). */
 async function sendLink() {
   const email = String($('email').value || '').trim().toLowerCase();
-  err.textContent = '';
+  err3.textContent = '';
   if (email !== OWNER) {
-    err.textContent = 'الإيميل ده مش صاحب التطبيق.';
+    err3.style.color = '#b0452f';
+    err3.textContent = 'الإيميل ده مش صاحب التطبيق.';
     return;
   }
   $('send').disabled = true;
   $('send').textContent = 'بنبعت…';
-  /* اللينك لازم يرجع على الصفحة دي بالذات، والـ redirect بيتبعت كـ query param */
   const back = location.origin + location.pathname;
   const r = await api('/auth/v1/otp?redirect_to=' + encodeURIComponent(back), {
     method: 'POST',
@@ -141,11 +185,11 @@ async function sendLink() {
   $('send').disabled = false;
   $('send').textContent = 'ابعتلي لينك الدخول';
   if (r.ok) {
-    err.style.color = '#3f7a4a';
-    err.textContent = 'اتبعت — افتح الإيميل ودوس على اللينك.';
+    err3.style.color = '#3f7a4a';
+    err3.textContent = 'اتبعت — افتح الإيميل ودوس على اللينك.';
   } else {
-    err.style.color = '#b0452f';
-    err.textContent = 'مش قادر أبعت اللينك دلوقتي. جرّب تاني بعد شوية.';
+    err3.style.color = '#b0452f';
+    err3.textContent = 'مش قادر أبعت اللينك دلوقتي. جرّب تاني بعد شوية.';
   }
 }
 
@@ -162,13 +206,13 @@ async function refresh(s) {
 
 async function loadRows() {
   let s = session();
-  if (!s || !s.access_token) return showGate();
+  if (!s || !s.access_token) return showGate('');
   let r = await api('/rest/v1/joins?select=name,joined_at,app_version&order=joined_at.desc', {
     headers: { 'Authorization': 'Bearer ' + s.access_token }
   });
   if (r.status === 401) {
     s = await refresh(s);
-    if (!s) { clearSession(); return showGate('خلصت الجلسة — ابعت لنك جديد.'); }
+    if (!s) { clearSession(); return showGate('خلصت الجلسة — ادخل بكلمة السر.'); }
     r = await api('/rest/v1/joins?select=name,joined_at,app_version&order=joined_at.desc', {
       headers: { 'Authorization': 'Bearer ' + s.access_token }
     });
@@ -183,6 +227,7 @@ async function loadRows() {
 function showGate(message) {
   gate.classList.remove('hidden');
   listCard.classList.add('hidden');
+  err.textContent = '';
   if (message) { err.style.color = '#b0452f'; err.textContent = message; }
 }
 
@@ -210,10 +255,14 @@ function showList(rows) {
   });
 }
 
-/* الرجوع من لينك الإيميل: التوكنز بتيجي في الجزء اللي بعد الـ # */
+/* الرجوع من لينك الإيميل: التوكنز بتيجي في الجزء اللي بعد الـ #، والأخطاء كمان */
 function readHash() {
   if (!location.hash) return false;
   const params = new URLSearchParams(location.hash.slice(1));
+  if (params.get('error')) {
+    history.replaceState(null, '', location.pathname);
+    return false;
+  }
   const access = params.get('access_token');
   const refreshToken = params.get('refresh_token');
   if (!access) return false;
@@ -222,12 +271,17 @@ function readHash() {
   return true;
 }
 
+$('go').addEventListener('click', submitPass);
+$('pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitPass(); });
 $('send').addEventListener('click', sendLink);
 $('email').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendLink(); });
-$('out').addEventListener('click', () => { clearSession(); showGate(''); });
+$('out').addEventListener('click', () => { clearSession(); $('pass').value = ''; showGate(''); });
 
-const cameBack = readHash();
-if (cameBack || session()) loadRows(); else showGate('');
+if (readHash() || session()) {
+  loadRows();
+} else {
+  showGate('');
+}
 </script>
 </body>
 </html>

@@ -2,7 +2,7 @@
    Caches the app shell so the app opens and works offline.
    Bump CACHE_VERSION whenever the shell files change. */
 
-const CACHE_VERSION = 'engaz-v1.16.6';
+const CACHE_VERSION = 'engaz-v1.16.7';
 const SHELL = [
   './',
   './index.html',
@@ -68,11 +68,18 @@ self.addEventListener('fetch', (event) => {
 
   /* Navigations: network first, fall back to the cached shell when offline. */
   if (req.mode === 'navigate') {
+    /* Only the app shell itself refreshes the cached shell. Other pages on this
+       origin (admin.html) must never overwrite it, or the app would open the
+       wrong page the next time it is offline. */
+    const path = url.pathname;
+    const isShellNav = path.endsWith('/') || path.endsWith('/index.html');
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE_VERSION).then((cache) => cache.put('./index.html', copy)).catch(() => {});
+          if (isShellNav && res && res.status === 200 && res.type === 'basic') {
+            const copy = res.clone();
+            caches.open(CACHE_VERSION).then((cache) => cache.put('./index.html', copy)).catch(() => {});
+          }
           return res;
         })
         .catch(() => caches.match('./index.html').then((hit) => hit || caches.match('./')))
