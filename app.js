@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.16.0',
+  version: '1.16.1',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -4311,6 +4311,13 @@ function settingsScreen() {
     '</div>' +
 
     '<div class="card">' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-send"/></svg> شارك إنجاز</h3></div>' +
+      '<p class="tiny muted">ابعت لينك التطبيق لأي حد — صاحبك، أو أي حد عايز ينظّم مهامه.</p>' +
+      '<button class="btn btn-ghost btn-block btn-sm" style="margin-top:8px" data-act="share-app">' +
+        '<svg class="ico"><use href="#i-send"/></svg> مشاركة</button>' +
+    '</div>' +
+
+    '<div class="card">' +
       '<div class="card-head"><h3><svg class="ico"><use href="#i-bell"/></svg> الأصوات</h3>' +
         '<span class="chip ' + (bothOn ? 'green' : 'outline') + '">' + (bothOn ? 'الكل شغال' : (bothOff ? 'الكل مقفول' : 'جزئي')) + '</span></div>' +
       '<p class="tiny muted">نقرة خفيفة، رنّة لما تخلّص مهمة، وصوت شراء من المتجر. كلها بتتولد جوه التطبيق وبتشتغل أوفلاين.</p>' +
@@ -4713,6 +4720,38 @@ HANDLERS['feedback-copy'] = function () {
     if (ok) toast('اتنسخ — ابعته على ' + FEEDBACK_EMAIL, 'success');
     else toast('مش قادر أنسخ. العنوان: ' + FEEDBACK_EMAIL, 'info');
   });
+};
+
+/* -------------------------------- المشاركة -------------------------------- */
+/* لينك التطبيق نفسه: من غير أي hash، فبيفتح على الرئيسية عند اللي هيستقبله. */
+function appShareUrl() {
+  return (location.origin + location.pathname).replace(/index\.html$/, '');
+}
+
+function shareFallback(url) {
+  copyPlainText(url).then(function (ok) {
+    if (ok) toast('اتنسخ لينك التطبيق — ابعته لأي حد', 'success');
+    else toast('لينك التطبيق: ' + url, 'info');
+  });
+}
+
+HANDLERS['share-app'] = function () {
+  const url = appShareUrl();
+  const payload = {
+    title: 'إنجاز',
+    text: 'إنجاز — مهام بقيمة ومكافآت، وكل حاجة محفوظة على جهازك.',
+    url: url
+  };
+  if (navigator.share) {
+    navigator.share(payload).then(function () {
+      toast('تمام، اتبعت', 'success');
+    }).catch(function (err) {
+      if (err && err.name === 'AbortError') return;   /* قفل قائمة المشاركة مش خطأ */
+      shareFallback(url);
+    });
+    return;
+  }
+  shareFallback(url);
 };
 
 HANDLERS.export = function () {
