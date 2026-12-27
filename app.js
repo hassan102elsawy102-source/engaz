@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.16.7',
+  version: '1.16.8',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -2036,10 +2036,10 @@ function ledgerRow(e) {
 
 /* --------------------------------- router ------------------------------- */
 
-const ROUTES = ['home', 'tasks', 'pomo', 'store', 'wallet', 'more', 'stats', 'calendar', 'achievements', 'wishlist', 'notifications', 'settings', 'ledger'];
+const ROUTES = ['home', 'tasks', 'pomo', 'store', 'wallet', 'more', 'stats', 'calendar', 'achievements', 'wishlist', 'notifications', 'settings', 'ledger', 'admin'];
 const TAB_OF = { home: 'home', tasks: 'tasks', pomo: 'pomo', store: 'store', wallet: 'wallet', more: 'more',
   stats: 'more', calendar: 'more', achievements: 'more', wishlist: 'more', notifications: 'more',
-  settings: 'more', ledger: 'wallet' };
+  settings: 'more', ledger: 'wallet', admin: 'more' };
 
 let currentRoute = 'home';
 let currentParam = null;
@@ -2080,6 +2080,7 @@ function render() {
 
 function afterRender(route) {
   if (route === 'stats') drawCharts();
+  if (route === 'admin') adminLoad();
   if (route === 'pomo' || route === 'home') pomoTick();
   if (route === 'home') mountDhikr();
   else if (dhikrTimer) { clearInterval(dhikrTimer); dhikrTimer = null; }
@@ -4400,6 +4401,13 @@ function settingsScreen() {
       '<button class="btn btn-danger btn-block btn-sm" style="margin-top:8px" data-act="reset-all">ابدأ من جديد</button>' +
     '</div>' +
 
+    '<div class="card">' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-lock"/></svg> الإدارة</h3></div>' +
+      '<p class="tiny muted">خاص بصاحب التطبيق — قايمة اللي دخلوا التطبيق.</p>' +
+      '<button class="btn btn-ghost btn-block btn-sm" style="margin-top:8px" data-act="goto" data-id="admin">' +
+        '<svg class="ico"><use href="#i-lock"/></svg> الإدارة</button>' +
+    '</div>' +
+
     '<p class="tiny muted" style="text-align:center;line-height:1.9">كل الأرصدة داخل التطبيق افتراضية بوحدة ' + APP.currency +
       '، وليست أموالًا قابلة للسحب أو التحويل أو الاستبدال.<br>إنجاز ' + APP.version + '</p>' +
   '</section>';
@@ -4639,6 +4647,139 @@ function notifyNewUser(name) {
     console.warn('[Engaz] join notice skipped', err);
   }
 }
+
+/* -------------------------------- الإدارة --------------------------------- */
+/*
+   قايمة «اللي دخلوا» جوه التطبيق نفسه، مقفولة بكلمة سر. كلمة السر بتتحقق على
+   سيرفر Supabase (مخزّنة مشفّرة عندهم)، ومفيش نسخة منها في كود الصفحة. من غير
+   جلسة صحيحة، قراءة الأسماء بترجع permission denied — يعني كلمة سر غلط = مفيش
+   أي اسم. الجلسة بتتحفظ على الجهاز، فمش بيكتبها غير أول مرة.
+   نفس مفتاح التخزين اللي admin.html بيستخدمه، فالجهاز بيفضل داخل في الاتنين.
+*/
+const ADMIN_EMAIL = 'hassan102elsawy@gmail.com';
+const ADMIN_KEY = 'engaz-admin-session';
+const ADMIN_COLS = 'name,joined_at,app_version';
+
+function adminSession() {
+  try { return JSON.parse(localStorage.getItem(ADMIN_KEY) || 'null'); } catch (e) { return null; }
+}
+function adminSave(s) {
+  try { localStorage.setItem(ADMIN_KEY, JSON.stringify(s)); } catch (e) {}
+}
+function adminClear() {
+  try { localStorage.removeItem(ADMIN_KEY); } catch (e) {}
+}
+
+function adminRowsHTML(rows) {
+  if (!rows.length) {
+    return '<p class="tiny muted" style="text-align:center;padding:12px 0">لسه محدش دخل باسمه.</p>';
+  }
+  return rows.map(function (row) {
+    return '<div class="sum"><span>' + esc(row.name || 'بدون اسم') + '</span><b>' +
+      esc(fmtDate(row.joined_at, true)) + (row.app_version ? ' · ' + esc(row.app_version) : '') + '</b></div>';
+  }).join('');
+}
+
+async function adminRows() {
+  const s = adminSession();
+  if (!s || !s.access_token) return null;
+  const url = JOINS_API + '/rest/v1/joins?select=' + ADMIN_COLS + '&order=joined_at.desc';
+  let r = await fetch(url, { headers: { 'apikey': JOINS_KEY, 'Authorization': 'Bearer ' + s.access_token } })
+    .catch(function () { return null; });
+  if (!r) return null;
+  if (r.status === 401 && s.refresh_token) {
+    const rr = await fetch(JOINS_API + '/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST',
+      headers: { 'apikey': JOINS_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: s.refresh_token })
+    }).catch(function () { return null; });
+    if (rr && rr.ok) {
+      const nb = await rr.json().catch(function () { return null; });
+      if (nb && nb.access_token) {
+        adminSave({ access_token: nb.access_token, refresh_token: nb.refresh_token });
+        return adminRows();
+      }
+    }
+    adminClear();
+    return null;
+  }
+  if (!r.ok) return null;
+  const rows = await r.json().catch(function () { return []; });
+  return Array.isArray(rows) ? rows : [];
+}
+
+async function adminLoad() {
+  const first = document.getElementById('adminList');
+  if (!first) return;
+  const rows = await adminRows();
+  if (!document.getElementById('adminList')) return;
+  if (rows === null) { adminClear(); render(); return; }   /* الجلسة خلصت — نرجع لخانة الباسورد */
+  document.getElementById('adminList').innerHTML = adminRowsHTML(rows);
+  const c = document.getElementById('adminCount');
+  if (c) c.textContent = rows.length ? rows.length + ' واحد' : '';
+}
+
+function adminScreen() {
+  const signed = !!adminSession();
+  if (!signed) {
+    return '' +
+    '<section class="screen">' +
+      '<div class="card">' +
+        '<div class="card-head"><h3><svg class="ico"><use href="#i-lock"/></svg> الإدارة</h3></div>' +
+        '<p class="tiny muted">خاص بصاحب التطبيق. اكتب كلمة السر عشان تشوف قايمة اللي دخلوا.</p>' +
+        '<div class="field" style="margin-top:10px"><label for="adminPass">كلمة السر</label>' +
+          '<input class="input" id="adminPass" type="password" inputmode="text" autocomplete="current-password" dir="ltr" placeholder="••••••••"></div>' +
+        '<button class="btn btn-primary btn-block btn-sm" style="margin-top:8px" data-act="admin-signin">' +
+          '<svg class="ico"><use href="#i-lock"/></svg> ادخل</button>' +
+        '<p class="tiny" id="adminErr" style="min-height:16px;margin-top:6px;color:#c0392b"></p>' +
+        '<p class="tiny muted">كلمة السر مرة واحدة بس — بعد كده الصفحة بتفضل مفتوحة على جهازك.</p>' +
+      '</div>' +
+      '<button class="btn btn-ghost btn-block btn-sm" data-act="goto" data-id="settings">رجوع للإعدادات</button>' +
+    '</section>';
+  }
+  return '' +
+  '<section class="screen">' +
+    '<div class="card">' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-lock"/></svg> الإدارة — اللي دخلوا</h3>' +
+        '<span class="chip outline" id="adminCount"></span></div>' +
+      '<div id="adminList"><p class="tiny muted" style="padding:12px 0">بيحمّل…</p></div>' +
+      '<button class="btn btn-ghost btn-block btn-sm" style="margin-top:12px" data-act="admin-signout">خروج</button>' +
+    '</div>' +
+    '<button class="btn btn-ghost btn-block btn-sm" data-act="goto" data-id="settings">رجوع للإعدادات</button>' +
+  '</section>';
+}
+
+HANDLERS['admin-signin'] = async function () {
+  const inp = document.getElementById('adminPass');
+  const errEl = document.getElementById('adminErr');
+  const btn = document.querySelector('[data-act="admin-signin"]');
+  const pass = inp ? String(inp.value || '') : '';
+  if (!pass) { if (errEl) errEl.textContent = 'اكتب كلمة السر.'; return; }
+  if (errEl) errEl.textContent = '';
+  if (btn) { btn.disabled = true; btn.textContent = 'بنتأكد…'; }
+  const r = await fetch(JOINS_API + '/auth/v1/token?grant_type=password', {
+    method: 'POST',
+    headers: { 'apikey': JOINS_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: ADMIN_EMAIL, password: pass })
+  }).catch(function () { return null; });
+  const body = r ? await r.json().catch(function () { return null; }) : null;
+  if (r && r.ok && body && body.access_token) {
+    adminSave({ access_token: body.access_token, refresh_token: body.refresh_token });
+    render();
+    return;
+  }
+  if (btn) {
+    btn.disabled = false;
+    btn.innerHTML = '<svg class="ico"><use href="#i-lock"/></svg> ادخل';
+  }
+  if (errEl) errEl.textContent = 'كلمة السر غلط.';
+  if (inp) { inp.value = ''; inp.focus(); }
+};
+
+HANDLERS['admin-signout'] = function () {
+  adminClear();
+  render();
+};
 
 /* ------------------------------- الفيدباك -------------------------------- */
 /*
@@ -5049,7 +5190,8 @@ const SCREENS = {
   achievements: achievementsScreen,
   notifications: notificationsScreen,
   more: moreScreen,
-  settings: settingsScreen
+  settings: settingsScreen,
+  admin: adminScreen
 };
 
 /* --------------------------------- boot --------------------------------- */
