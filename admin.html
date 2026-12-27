@@ -132,7 +132,12 @@ async function sendLink() {
   $('send').textContent = 'بنبعت…';
   const r = await api('/auth/v1/otp', {
     method: 'POST',
-    body: JSON.stringify({ email: email, create_user: false })
+    body: JSON.stringify({
+      email: email,
+      create_user: false,
+      /* لازم اللينك يرجع على الصفحة دي بالذات، مش على جذر الموقع */
+      email_redirect_to: location.origin + location.pathname
+    })
   }).catch(() => ({ ok: false, body: null }));
   $('send').disabled = false;
   $('send').textContent = 'ابعتلي لينك الدخول';
