@@ -93,14 +93,16 @@ const STORE_KEY = 'engaz-admin-session';
 const $ = (id) => document.getElementById(id);
 const gate = $('gate'), listCard = $('listCard'), list = $('list'), err = $('err'), err2 = $('err2');
 
+/* الجلسة بتتحفظ على الجهاز (مش في التاب) عشان ما يحتاجش لينك جديد كل مرة.
+   اللينك بيتبعت مرة واحدة، وبعدها الـ refresh token بيجدد الجلسة لوحده. */
 function session() {
-  try { return JSON.parse(sessionStorage.getItem(STORE_KEY) || 'null'); } catch (e) { return null; }
+  try { return JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { return null; }
 }
 function saveSession(s) {
-  try { sessionStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch (e) {}
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch (e) {}
 }
 function clearSession() {
-  try { sessionStorage.removeItem(STORE_KEY); } catch (e) {}
+  try { localStorage.removeItem(STORE_KEY); } catch (e) {}
 }
 
 function fmtDate(iso) {
@@ -130,14 +132,11 @@ async function sendLink() {
   }
   $('send').disabled = true;
   $('send').textContent = 'بنبعت…';
-  const r = await api('/auth/v1/otp', {
+  /* اللينك لازم يرجع على الصفحة دي بالذات، والـ redirect بيتبعت كـ query param */
+  const back = location.origin + location.pathname;
+  const r = await api('/auth/v1/otp?redirect_to=' + encodeURIComponent(back), {
     method: 'POST',
-    body: JSON.stringify({
-      email: email,
-      create_user: false,
-      /* لازم اللينك يرجع على الصفحة دي بالذات، مش على جذر الموقع */
-      email_redirect_to: location.origin + location.pathname
-    })
+    body: JSON.stringify({ email: email, create_user: false })
   }).catch(() => ({ ok: false, body: null }));
   $('send').disabled = false;
   $('send').textContent = 'ابعتلي لينك الدخول';
