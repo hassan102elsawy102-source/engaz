@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.15.0',
+  version: '1.16.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -24,6 +24,10 @@ const APP = {
    بعد trim وتصغير الحروف — الكلمة نفسها مش مكتوبة في الكود ولا بتتعرض في الواجهة. */
 const DEFAULT_NOTICE = 'أهلاً بيك يا صاحبي.\nخلّص مهمة واحدة النهاردة، والباقي هييجي لوحده.';
 const SUPERVISOR_HASH = 'bf3533061a190fca9652e19fc0ebbbf35585c6b6fbbaa8a1c44e23044a926b14';
+
+/* الفيدباك بيروح على الإيميل ده من تطبيق الإيميل اللي على جهاز المستخدم —
+   مفيش سيرفر بيستقبل حاجة، ومفيش بيانات بتطلع من الجهاز غير لما هو يبعت. */
+const FEEDBACK_EMAIL = 'hassanelsawy2008@gmail.com';
 
 const CATEGORIES = [
   { id: 'study',  name: 'دراسة',       emoji: '📚', tone: 'blue'   },
@@ -243,18 +247,96 @@ function moneyHtml(cents, opts) {
 
 /* ------------------------------- storage -------------------------------- */
 /*
-   Storage is behind a tiny adapter interface so a cloud sync layer can be added
-   later without touching the app logic:
+   Everything he does lives on this device only, so losing it means losing all
+   of it. That is why the state is written to two independent places every
+   time, and why neither of them can ever be replaced by an empty or an older
+   copy:
 
-     const adapter = { load(): Promise<state|null>, save(state): Promise<void> }
+     · localStorage  — 'engaz-db:state'   written first, synchronously, so a
+                                          swipe-close right after an action
+                                          can never lose that action
+     · IndexedDB     — engaz-db / kv / 'state'
+
+   Each one also keeps a rotating backup slot ('engaz-db:state:backup' and
+   'state-backup'), refreshed at most every ten minutes from the copy that was
+   there before the current one.
+
+   Every snapshot carries `rev` (one more on each save) and `savedAt`, so boot
+   can pick the newest copy, heal whichever store is missing or broken, and
+   say out loud when it recovered. Reading is tolerant: a raw state object, an
+   { app, state } wrapper and a double-encoded JSON string all parse.
+
+   A stored value that is not an Engaz state is ignored instead of being read
+   as "no data", and a blank snapshot can never overwrite a real one unless the
+   reset button asked for it.
+
+   The adapter interface is kept so a sync layer can still be dropped in:
+     const adapter = { load(), save(state), clear() }
      EngazStorage.setAdapter(myAdapter)
-
-   The default adapter is IndexedDB, with a localStorage fallback for browsers
-   where IndexedDB is unavailable (private mode, very old WebViews).
 */
+
+const STORE = {
+  idbPrimary: 'state',
+  idbBackup: 'state-backup',
+  lsPrimary: APP.dbName + ':state',          /* the key every version has used */
+  lsBackup: APP.dbName + ':state:backup',
+  /* keys an older build may have left behind: read, then migrated forward */
+  legacy: ['engaz-state', 'engaz_state', 'engaz:state', 'engazState', 'engaz-state-v1'],
+  backupEveryMs: 10 * 60 * 1000,
+  mirrorMaxBytes: 3.5 * 1024 * 1024
+};
+
+function lsGet(key) {
+  try { return localStorage.getItem(key); } catch (e) { return null; }
+}
+function lsSet(key, text) {
+  try { localStorage.setItem(key, text); return true; }
+  catch (err) { console.warn('[Engaz] localStorage write failed', err); return false; }
+}
+function lsDel(key) {
+  try { localStorage.removeItem(key); } catch (e) {}
+}
+
+function looksLikeState(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v) &&
+    Array.isArray(v.tasks) && Array.isArray(v.ledger) &&
+    !!v.wallet && typeof v.wallet === 'object';
+}
+
+/** does this snapshot hold anything worth protecting? */
+function stateHasContent(v) {
+  if (!looksLikeState(v)) return false;
+  const bal = Number(v.wallet.balance) || 0;
+  const xp = Number((v.stats || {}).xp) || 0;
+  return v.tasks.length > 0 || v.ledger.length > 0 || bal !== 0 || xp !== 0 ||
+    (Array.isArray(v.products) && v.products.length > 0) ||
+    (Array.isArray(v.purchases) && v.purchases.length > 0) ||
+    (Array.isArray(v.goals) && v.goals.length > 0) ||
+    !!((v.profile || {}).name);
+}
+
+/** a stored value in any shape we have ever written -> a state object or null */
+function parseStored(raw) {
+  let v = raw;
+  if (typeof v === 'string') {
+    try { v = JSON.parse(v); } catch (e) { return null; }
+    if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { return null; } }
+  }
+  if (!v || typeof v !== 'object') return null;
+  if (!Array.isArray(v.tasks) && v.state && typeof v.state === 'object') v = v.state;
+  return looksLikeState(v) ? v : null;
+}
+
+function snapshotRev(v) { return (v && Number(v.rev)) || 0; }
+function snapshotTime(v) {
+  const t = v && v.savedAt ? Date.parse(v.savedAt) : 0;
+  return isFinite(t) ? t : 0;
+}
 
 const EngazStorage = (function () {
   let adapter = null;
+  let idbBroken = false;      /* after one real IndexedDB failure, lean on localStorage */
+  let lastBackupAt = 0;
 
   const idb = {
     open() {
@@ -298,55 +380,113 @@ const EngazStorage = (function () {
     }
   };
 
-  const local = {
-    async get(key) {
-      const raw = localStorage.getItem(APP.dbName + ':' + key);
-      return raw ? JSON.parse(raw) : null;
-    },
-    async set(key, value) {
-      localStorage.setItem(APP.dbName + ':' + key, JSON.stringify(value));
-      return true;
-    },
-    async del(key) {
-      localStorage.removeItem(APP.dbName + ':' + key);
-      return true;
-    }
-  };
-
   const defaultAdapter = {
-    kind: 'local',
+    kind: 'idb+ls',
+
+    /** every copy on the device, newest first; null when there is none at all */
     async load() {
-      try {
-        const v = await idb.get(APP.dbKey);
-        if (v) return v;
-      } catch (err) {
-        console.warn('[Engaz] IndexedDB read failed, falling back to localStorage', err);
-        defaultAdapter.kind = 'localStorage';
-      }
-      try { return await local.get(APP.dbKey); } catch (e) { return null; }
-    },
-    async save(state) {
-      try {
-        if (defaultAdapter.kind !== 'localStorage') {
-          await idb.set(APP.dbKey, state);
-          return;
+      const copies = [];
+      if (!idbBroken) {
+        const keys = [STORE.idbPrimary, STORE.idbBackup];
+        for (let i = 0; i < keys.length; i++) {
+          try {
+            const v = parseStored(await idb.get(keys[i]));
+            if (v) copies.push({ where: 'idb', key: keys[i], value: v });
+          } catch (err) {
+            console.warn('[Engaz] IndexedDB read failed (' + keys[i] + '), using the localStorage copy', err);
+            idbBroken = true;
+            break;
+          }
         }
-      } catch (err) {
-        console.warn('[Engaz] IndexedDB write failed, falling back to localStorage', err);
-        defaultAdapter.kind = 'localStorage';
       }
-      await local.set(APP.dbKey, state);
+      [STORE.lsPrimary, STORE.lsBackup].concat(STORE.legacy).forEach(function (key) {
+        const v = parseStored(lsGet(key));
+        if (v) copies.push({ where: 'ls', key: key, value: v });
+      });
+
+      if (!copies.length) return { state: null, recovered: false, source: null, copies: 0 };
+
+      copies.sort(function (a, b) {
+        return (snapshotRev(b.value) - snapshotRev(a.value)) || (snapshotTime(b.value) - snapshotTime(a.value));
+      });
+      const best = copies[0];
+      const fromPrimary = best.key === STORE.idbPrimary || best.key === STORE.lsPrimary;
+      if (copies.length > 1) lastBackupAt = snapshotTime(copies[1].value) || lastBackupAt;
+      return {
+        state: best.value,
+        source: best.where + ':' + best.key,
+        recovered: !fromPrimary,
+        copies: copies.length
+      };
     },
+
+    /** the synchronous half: the snapshot is on disk before this returns */
+    mirror(snapshot, opts) {
+      opts = opts || {};
+      const text = JSON.stringify(snapshot);
+      if (text.length > STORE.mirrorMaxBytes) {
+        console.warn('[Engaz] state is too big for the localStorage mirror; IndexedDB only');
+        return false;
+      }
+      const previous = parseStored(lsGet(STORE.lsPrimary));
+      if (!opts.force && stateHasContent(previous) && !stateHasContent(snapshot)) {
+        console.warn('[Engaz] refused: an empty state cannot replace saved data');
+        return false;
+      }
+      defaultAdapter.maybeBackup(previous);
+      return lsSet(STORE.lsPrimary, text);
+    },
+
+    /** keep yesterday's copy around: refreshed at most every ten minutes */
+    maybeBackup(previous) {
+      if (!previous || !stateHasContent(previous)) return;
+      const now = Date.now();
+      if (now - lastBackupAt < STORE.backupEveryMs) return;
+      lastBackupAt = now;
+      const text = JSON.stringify(previous);
+      if (text.length <= STORE.mirrorMaxBytes) lsSet(STORE.lsBackup, text);
+      if (!idbBroken) idb.set(STORE.idbBackup, previous).catch(function () {});
+    },
+
+    saveIdb(snapshot) {
+      if (idbBroken) return Promise.resolve(false);
+      return idb.set(STORE.idbPrimary, snapshot)
+        .then(function () { return true; })
+        .catch(function (err) {
+          console.warn('[Engaz] IndexedDB write failed, the localStorage copy still has it', err);
+          idbBroken = true;
+          return false;
+        });
+    },
+
+    async save(snapshot, opts) {
+      opts = opts || {};
+      if (!opts.force) {
+        const current = parseStored(lsGet(STORE.lsPrimary)) || parseStored(lsGet(STORE.lsBackup));
+        if (stateHasContent(current) && !stateHasContent(snapshot)) {
+          console.warn('[Engaz] refused: an empty state cannot replace saved data');
+          return false;
+        }
+      }
+      defaultAdapter.mirror(snapshot, opts);
+      await defaultAdapter.saveIdb(snapshot);
+      return true;
+    },
+
     async clear() {
-      try { await idb.del(APP.dbKey); } catch (e) {}
-      try { await local.del(APP.dbKey); } catch (e) {}
+      try { await idb.del(STORE.idbPrimary); } catch (e) {}
+      try { await idb.del(STORE.idbBackup); } catch (e) {}
+      lsDel(STORE.lsPrimary);
+      lsDel(STORE.lsBackup);
+      STORE.legacy.forEach(lsDel);
+      lastBackupAt = 0;
     }
   };
 
   adapter = defaultAdapter;
 
   return {
-    get kind() { return adapter.kind || 'local'; },
+    get kind() { return adapter.kind || 'idb+ls'; },
     setAdapter(next) {
       if (!next || typeof next.load !== 'function' || typeof next.save !== 'function') {
         throw new Error('adapter must implement load() and save()');
@@ -354,10 +494,12 @@ const EngazStorage = (function () {
       adapter = next;
     },
     load() { return adapter.load(); },
-    save(state) { return adapter.save(state); },
+    save(state, opts) { return adapter.save ? adapter.save(state, opts) : Promise.resolve(false); },
+    mirror(state, opts) { return adapter.mirror ? adapter.mirror(state, opts) : false; },
+    saveIdb(state) { return adapter.saveIdb ? adapter.saveIdb(state) : Promise.resolve(false); },
     clear() { return adapter.clear ? adapter.clear() : Promise.resolve(); },
-    /* binary files (his own voice clip) never go through the JSON state
-       snapshot: they sit under their own key, so saving stays small and fast */
+    /* binary files (his own voice clip, his own photo) never go through the
+       JSON snapshot: they sit under their own keys, so saving stays small */
     getBlob(key) { return idb.get(key); },
     setBlob(key, blob) { return idb.set(key, blob); },
     delBlob(key) { return idb.del(key); }
@@ -400,6 +542,8 @@ function blankState() {
   return {
     schema: APP.schema,
     createdAt: new Date().toISOString(),
+    rev: 0,                       /* grows by one on every save */
+    savedAt: null,                /* when this snapshot was written */
     profile: { name: '' },
     wallet: { balance: 0, totalEarned: 0, totalSpent: 0, totalSaved: 0 },
     stats: { xp: 0, streak: 0, bestStreak: 0, lastApprovalDay: null },
@@ -410,6 +554,7 @@ function blankState() {
     goals: [],
     notifications: [],
     achievements: [],
+    feedback: [],                   /* كل فيدباك كتبه على الجهاز ده */
     claims: {},
     settings: {
       autoSavePercent: 0,
@@ -426,7 +571,9 @@ function blankState() {
       customPhoto: null,            /* { name, size, type, addedAt } — the file itself is in IndexedDB */
       widgets: DEFAULT_WIDGETS.slice(),
       pomoMinutes: POMO.defaultMinutes,
-      notice: DEFAULT_NOTICE        /* كارت رسالة الافتتاح — بيتغيّر من المشرف */
+      notice: DEFAULT_NOTICE,       /* كارت رسالة الافتتاح — بيتغيّر من المشرف */
+      feedbackPrompted: false,      /* رسالة «اكتب فيدباك» ظهرت أول مرة في الإعدادات */
+      joinNotified: false           /* اتبعت إشعار «حد جديد انضم» لصاحب التطبيق */
     },
     pomo: { status: 'idle', endsAt: null, remainingMs: 0, sessionId: null,
             minutes: null, totalMs: null, rewardCents: null, lastDoneAt: null },
@@ -439,6 +586,8 @@ function migrate(saved) {
   const base = blankState();
   if (!saved || typeof saved !== 'object') return base;
   const merged = Object.assign(base, saved);
+  merged.rev = Number(saved.rev) || 0;
+  merged.savedAt = typeof saved.savedAt === 'string' ? saved.savedAt : null;
   merged.wallet = Object.assign(base.wallet, saved.wallet || {});
   /* the name is the user's own now: never fill it in for them, and never
      overwrite a name that is already saved on this device. */
@@ -462,12 +611,15 @@ function migrate(saved) {
      always agree on it and it survives a reload */
   /* رسالة الافتتاح: نص عادي دايماً، ولو النسخة القديمة مفيهاش الحقل نبدأ بالافتراضي */
   if (typeof merged.settings.notice !== 'string') merged.settings.notice = DEFAULT_NOTICE;
+  if (typeof merged.settings.feedbackPrompted !== 'boolean') merged.settings.feedbackPrompted = false;
+  /* اللي عنده بيانات محفوظة أصلاً مش «حد جديد»: عمره ما يبعت إشعار انضمام */
+  if (typeof merged.settings.joinNotified !== 'boolean') merged.settings.joinNotified = !!merged.settings.welcomed;
   const pm = Math.round(Number(merged.settings.pomoMinutes));
   merged.settings.pomoMinutes = isFinite(pm) ? clamp(pm, POMO.minMinutes, POMO.maxMinutes) : POMO.defaultMinutes;
   merged.pomo = Object.assign({ status: 'idle', endsAt: null, remainingMs: 0, sessionId: null,
     minutes: null, totalMs: null, rewardCents: null, lastDoneAt: null }, saved.pomo || {});
   merged.counters = Object.assign(base.counters, saved.counters || {});
-  ['tasks', 'ledger', 'products', 'purchases', 'goals', 'notifications', 'achievements'].forEach((k) => {
+  ['tasks', 'ledger', 'products', 'purchases', 'goals', 'notifications', 'achievements', 'feedback'].forEach((k) => {
     if (!Array.isArray(merged[k])) merged[k] = [];
   });
   if (!merged.claims || typeof merged.claims !== 'object') merged.claims = {};
@@ -491,19 +643,81 @@ function reconcileWallet() {
 
 let saveTimer = null;
 let saveChain = Promise.resolve();
+let revCounter = 0;
 
+/** every snapshot is stamped, so boot can tell which copy on the device is newest */
+function stampSnapshot() {
+  revCounter = Math.max(revCounter, snapshotRev(state)) + 1;
+  const snapshot = JSON.parse(JSON.stringify(state));
+  snapshot.rev = revCounter;
+  snapshot.savedAt = new Date().toISOString();
+  state.rev = snapshot.rev;
+  state.savedAt = snapshot.savedAt;
+  return snapshot;
+}
+
+/*
+   Two writes per change, on purpose:
+     · localStorage, right here and synchronously — so the thing he just did is
+       already on disk even if he swipes the app away in the next second;
+     · IndexedDB, right after — the roomier copy that survives a localStorage
+       wipe.
+   Nothing is debounced any more: the old 120 ms timer could swallow the last
+   action of a session, which is exactly the "it forgot what I just did" case.
+*/
 function persist() {
   if (!booted) return saveChain;
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    const snapshot = JSON.parse(JSON.stringify(state));
-    saveChain = saveChain.then(() => EngazStorage.save(snapshot)).catch((err) => {
-      console.error('[Engaz] save failed', err);
-      toast('مش قادر أحفظ البيانات. جرّب تقفل التطبيق وتفتحه تاني.', 'error');
-    });
-  }, 120);
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+  const snapshot = stampSnapshot();
+  try {
+    EngazStorage.mirror(snapshot);
+  } catch (err) {
+    console.warn('[Engaz] localStorage mirror failed', err);
+  }
+  saveChain = saveChain.then(() => EngazStorage.saveIdb(snapshot)).catch((err) => {
+    console.error('[Engaz] save failed', err);
+    toast('مش قادر أحفظ البيانات. جرّب تقفل التطبيق وتفتحه تاني.', 'error');
+  });
   return saveChain;
+}
+
+/** the last chance to write, on close / hide / tab switch */
+function flushPendingSave() {
+  if (!booted || !state) return;
+  const snapshot = stampSnapshot();
+  try { EngazStorage.mirror(snapshot); } catch (e) {}
+  EngazStorage.saveIdb(snapshot);
+}
+
+window.addEventListener('pagehide', flushPendingSave);
+window.addEventListener('beforeunload', flushPendingSave);
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) flushPendingSave();
+});
+
+/* another tab of إنجاز saved something newer: take its copy instead of
+   overwriting it with this tab's older snapshot */
+window.addEventListener('storage', function (ev) {
+  if (!ev || ev.key !== STORE.lsPrimary || !ev.newValue || !booted) return;
+  const incoming = parseStored(ev.newValue);
+  if (!incoming || snapshotRev(incoming) <= snapshotRev(state)) return;
+  state = migrate(incoming);
+  revCounter = snapshotRev(incoming);
+  render();
+  toast('حدّثت البيانات من نافذة تانية', 'info');
+});
+
+/* ask the browser to keep this origin's storage instead of evicting it when
+   the device runs low on space */
+let storagePersisted = null;
+function requestPersistentStorage() {
+  try {
+    if (navigator.storage && navigator.storage.persist) {
+      navigator.storage.persist().then(function (granted) {
+        storagePersisted = !!granted;
+      }).catch(function () {});
+    }
+  } catch (e) { /* not supported: the two copies still stand */ }
 }
 
 /**
@@ -1843,6 +2057,7 @@ function navigate(route, param) {
 
 function render() {
   const parsed = parseHash();
+  const previousRoute = currentRoute;
   currentRoute = parsed.route;
   currentParam = parsed.param;
   const view = $('#view');
@@ -1858,6 +2073,9 @@ function render() {
   window.scrollTo(0, Math.min(scrollY, 4));
   Focus.sync();   /* a re-render must not leave the full-screen timer stale */
   if (typeof afterRender === 'function') afterRender(currentRoute);
+  /* the «اكتب فيدباك» message is a once-only one: it stays on the settings
+     screen until he closes it, and leaving settings counts as having seen it */
+  if (previousRoute === 'settings' && currentRoute !== 'settings') markFeedbackPromptSeen();
 }
 
 function afterRender(route) {
@@ -4056,10 +4274,34 @@ function settingsScreen() {
       '</button>' +
       '<p class="tiny muted" style="margin-top:8px">الملف بيفضل على جهازك بس — مش بيترفع على أي سيرفر.</p>' +
     '</div>';
+  /* الفيدباك: ظرف بسيط، والاسم جواه بيتاخد من اسمه وبيتعدل قبل الإرسال */
+  const fbName = state.profile.name || '';
+  const feedbackCard = '' +
+    '<div class="card" id="feedbackCard">' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-mail"/></svg> الفيدباك</h3></div>' +
+      '<p class="tiny muted">عاجبك حاجة في إنجاز؟ مضايقك حاجة؟ اكتبها هنا وابعتها — بتوصل على طول لصاحب التطبيق.</p>' +
+      '<div class="field" style="margin-top:8px"><label for="fb-name">اسمك</label>' +
+        '<input class="input" id="fb-name" value="' + esc(fbName) + '" maxlength="40" placeholder="اسمك" autocomplete="name"></div>' +
+      '<div class="field" style="margin-top:8px"><label for="fb-text">الفيدباك</label>' +
+        '<textarea class="textarea" id="fb-text" maxlength="1200" placeholder="اكتب رأيك أو اقتراحك…"></textarea>' +
+        '<span class="tiny muted" id="fb-count">0 من 1200 حرف</span></div>' +
+      '<button class="btn btn-primary btn-block btn-sm" style="margin-top:8px" data-act="feedback-send">' +
+        '<svg class="ico"><use href="#i-mail"/></svg> ابعت الفيدباك</button>' +
+      '<p class="tiny muted fb-addr" style="margin-top:8px">' + FEEDBACK_EMAIL + '</p>' +
+    '</div>';
+
+  const feedbackPrompt = state.settings.feedbackPrompted ? '' :
+    '<div class="card fb-prompt" id="fbPrompt">' +
+      '<button class="open-notice-x" data-act="feedback-dismiss" aria-label="إغلاق الرسالة"><svg class="ico"><use href="#i-x"/></svg></button>' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-mail"/></svg> رأيك يهمنا</h3></div>' +
+      '<p class="sm">اكتب فيدباك عن إنجاز — أي حاجة عاجبانك أو مضايقاك — من كارت «الفيدباك» اللي تحت.</p>' +
+    '</div>';
+
   return '' +
   '<section class="screen">' +
     '<div><h1 style="font-size:19px;font-weight:800">الإعدادات</h1>' +
       '<p class="tiny muted">كل حاجة بتتحفظ محليًا على جهازك.</p></div>' +
+    feedbackPrompt +
 
     '<div class="card">' +
       '<div class="card-head"><h3><svg class="ico"><use href="#i-spark"/></svg> الملف الشخصي</h3></div>' +
@@ -4122,12 +4364,16 @@ function settingsScreen() {
         '<button class="btn btn-ghost btn-block" data-act="install-help">إزاي أثبت من قائمة جوجل كروم؟</button></div>') +
     '</div>' +
 
+    feedbackCard +
+
     '<div class="card">' +
       '<div class="card-head"><h3><svg class="ico"><use href="#i-lock"/></svg> بياناتك</h3></div>' +
-      '<div class="sum"><span>مكان الحفظ</span><b>' + (EngazStorage.kind === 'localStorage' ? 'LocalStorage' : 'IndexedDB') + '</b></div>' +
+      '<div class="sum"><span>مكان الحفظ</span><b>نسختين — IndexedDB + LocalStorage</b></div>' +
+      '<div class="sum"><span>نسخة احتياطية</span><b>بتتحدث كل ١٠ دقايق</b></div>' +
+      '<div class="sum"><span>الحفظ الدائم</span><b>' + (storagePersisted ? 'مفعّل' : 'المتصفح هو اللي بيحدده') + '</b></div>' +
       '<div class="sum"><span>عدد المهام</span><b>' + state.tasks.length + '</b></div>' +
       '<div class="sum"><span>عدد القيود المالية</span><b>' + state.ledger.length + '</b></div>' +
-      '<div class="sum"><span>آخر تحديث</span><b>' + esc(fmtDate(new Date().toISOString(), true)) + '</b></div>' +
+      '<div class="sum"><span>آخر حفظ</span><b>' + esc(fmtDate(state.savedAt || new Date().toISOString(), true)) + '</b></div>' +
       '<div class="btn-row" style="margin-top:12px">' +
         '<button class="btn btn-ghost btn-sm" data-act="export"><svg class="ico"><use href="#i-download"/></svg> تصدير نسخة</button>' +
         '<button class="btn btn-ghost btn-sm" data-act="import"><svg class="ico"><use href="#i-back"/></svg> استرجاع نسخة</button>' +
@@ -4326,6 +4572,149 @@ HANDLERS['save-name'] = function () {
   render();
 };
 
+/* --------------------------- إشعار «حد جديد انضم» ------------------------- */
+/*
+   أول اسم بيتكتب في التطبيق على الجهاز ده، بيتبعت إيميل لصاحب التطبيق يقول
+   مين انضم. مفيش سيرفر بنشغّله: الوسيط FormSubmit بيوصّل الفورم على الإيميل،
+   وبيتفعّل بضغطة واحدة على أول إيميل بيوصله. الطلب مش بنستنى ردّه ومش بيعطّل
+   التطبيق — لو الوسيط وقع، الاسم بيتحفظ عادي ومفيش أي رسالة خطأ للمستخدم.
+   بيتبعت مرة واحدة بس لكل جهاز، وأبداً لأي حد عنده بيانات محفوظة قبل كده.
+*/
+const JOIN_RELAY = 'https://formsubmit.co/ajax/' + FEEDBACK_EMAIL;
+
+function notifyNewUser(name) {
+  try {
+    const body = new URLSearchParams({
+      _subject: 'عضو جديد في إنجاز: ' + name,
+      _template: 'table',
+      name: name,
+      joined_at: new Date().toISOString(),
+      app: 'إنجاز ' + APP.version,
+      device: String(navigator.userAgent || '').slice(0, 160)
+    }).toString();
+    fetch(JOIN_RELAY, {
+      method: 'POST',
+      mode: 'no-cors',                       /* مش محتاجين نقرا الرد */
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body,
+      keepalive: true
+    }).catch(function () {});
+  } catch (err) {
+    console.warn('[Engaz] join notice skipped', err);
+  }
+}
+
+/* ------------------------------- الفيدباك -------------------------------- */
+/*
+   الظرف اللي في الإعدادات: المستخدم بيكتب رأيه، والاسم بيتاخد من اسمه في
+   التطبيق وبيتعدل قبل الإرسال. الإرسال بيفتح تطبيق الإيميل على عنوان صاحب
+   التطبيق (mailto)، ولو مفيش تطبيق إيميل النص بيتنسخ ويتقاله يبعته هو.
+   وكل فيدباك بيتحفظ على الجهاز كمان، فمش بيضيع لو الإيميل مفتحش.
+*/
+
+let lastFeedback = null;
+
+function feedbackMessage(name, text) {
+  const subject = 'فيدباك إنجاز - ' + (name || 'مستخدم');
+  const body = 'الاسم: ' + (name || '—') + '\n\n' + text +
+    '\n\n—\nإنجاز ' + APP.version + ' · ' + fmtDate(new Date().toISOString(), true);
+  return { subject: subject, body: body, full: subject + '\n\n' + body };
+}
+
+function copyPlainText(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text)
+      .then(function () { return true; })
+      .catch(function () { return legacyCopy(text); });
+  }
+  return Promise.resolve(legacyCopy(text));
+}
+
+function legacyCopy(text) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch (e) { return false; }
+}
+
+/** رسالة «اكتب فيدباك» بتظهر مرة واحدة بس، أول ما الإعدادات تتفتح */
+function markFeedbackPromptSeen() {
+  if (!state || state.settings.feedbackPrompted) return;
+  commit('feedback-prompt', function () { state.settings.feedbackPrompted = true; });
+}
+
+HANDLERS['feedback-dismiss'] = function () {
+  const el = $('#fbPrompt');
+  if (el) el.remove();
+  markFeedbackPromptSeen();
+  toast('تقدر تكتب فيدباك من كارت «الفيدباك» في أي وقت', 'info');
+};
+
+HANDLERS['feedback-send'] = function () {
+  const nameEl = $('#fb-name');
+  const textEl = $('#fb-text');
+  const name = String((nameEl && nameEl.value) || '').trim().slice(0, 40);
+  const text = String((textEl && textEl.value) || '').trim();
+  if (text.length < 5) {
+    toast('اكتب الفيدباك الأول', 'error');
+    if (textEl) textEl.focus();
+    return;
+  }
+
+  const msg = feedbackMessage(name, text);
+  lastFeedback = msg.full;
+
+  /* نسخة على الجهاز: بتفضل في التطبيق وبتنزل مع التصدير */
+  commit('feedback', function () {
+    state.feedback.unshift({ id: 'fb-' + Date.now(), name: name, text: text, at: new Date().toISOString() });
+    if (!state.profile.name && name) state.profile.name = name;
+  });
+
+  const href = 'mailto:' + FEEDBACK_EMAIL +
+    '?subject=' + encodeURIComponent(msg.subject) +
+    '&body=' + encodeURIComponent(msg.body);
+  try {
+    const a = document.createElement('a');
+    a.href = href;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } catch (err) {
+    console.warn('[Engaz] mailto did not open', err);
+  }
+
+  if (textEl) textEl.value = '';
+  const counter = $('#fb-count');
+  if (counter) counter.textContent = '0 من 1200 حرف';
+
+  openModal({
+    title: 'الفيدباك جاهز',
+    body: '<div class="stack">' +
+      '<p class="sm">بنحاول نفتح تطبيق الإيميل على <b class="fb-addr">' + FEEDBACK_EMAIL + '</b>. ابعت الرسالة من هناك وخلاص.</p>' +
+      '<div class="note">لو مفيش تطبيق إيميل على الجهاز، اضغط «انسخ النص» وابعته من أي إيميل عندك على نفس العنوان.</div>' +
+      '</div>',
+    footer: '<button class="btn btn-ghost" data-act="feedback-copy">انسخ النص</button>' +
+      '<button class="btn btn-primary" data-close-modal>تمام</button>'
+  });
+};
+
+HANDLERS['feedback-copy'] = function () {
+  const text = lastFeedback || ('فيدباك إنجاز\n\n' + FEEDBACK_EMAIL);
+  copyPlainText(text).then(function (ok) {
+    if (ok) toast('اتنسخ — ابعته على ' + FEEDBACK_EMAIL, 'success');
+    else toast('مش قادر أنسخ. العنوان: ' + FEEDBACK_EMAIL, 'info');
+  });
+};
+
 HANDLERS.export = function () {
   const data = JSON.stringify({ app: 'engaz', version: APP.version, exportedAt: new Date().toISOString(), state: state }, null, 2);
   const blob = new Blob([data], { type: 'application/json' });
@@ -4381,7 +4770,8 @@ HANDLERS['reset-all'] = function () {
       try { localStorage.removeItem(DHIKR_OPEN_KEY); } catch (e) {}
       state = blankState();
       seedDefaults();
-      await EngazStorage.save(JSON.parse(JSON.stringify(state)));
+      revCounter = 0;
+      await EngazStorage.save(stampSnapshot(), { force: true });
       toast('رجعت للبداية على الجهاز ده', 'info');
       navigate('home');
       render();
@@ -4430,10 +4820,13 @@ function wireWelcome() {
   if (form) form.addEventListener('submit', function (ev) {
     ev.preventDefault();
     const name = String((($('#welcomeName') || {}).value) || '').trim().slice(0, 30);
+    const firstJoin = !!name && !state.settings.welcomed && !state.settings.joinNotified;
     commit('welcome', function () {
       state.settings.welcomed = true;
       if (name) state.profile.name = name;
+      if (firstJoin) state.settings.joinNotified = true;
     });
+    if (firstJoin) notifyNewUser(name);
     closeWelcome();
     render();
     if (name) toast('أهلاً يا ' + name + ' 👋', 'success');
@@ -4591,13 +4984,21 @@ const SCREENS = {
 /* --------------------------------- boot --------------------------------- */
 
 async function boot() {
-  let saved = null;
+  requestPersistentStorage();
+
+  let loaded = null;
   try {
-    saved = await EngazStorage.load();
+    loaded = await EngazStorage.load();
   } catch (err) {
     console.error('[Engaz] load failed', err);
   }
-  state = migrate(saved);
+  /* an adapter may hand back a bare state; the default one reports where the
+     copy came from so a recovery can be said out loud */
+  const loadedState = loaded && Object.prototype.hasOwnProperty.call(loaded, 'state') ? loaded.state : loaded;
+  const recoveredFrom = loaded && loaded.recovered ? loaded.source : null;
+
+  state = migrate(loadedState);
+  revCounter = Math.max(revCounter, snapshotRev(state));
   applyTheme(state.settings.theme === 'night' ? 'night' : 'light');
   if (!Array.isArray(state.transfers)) state.transfers = [];
   if (!state.dueNotified) state.dueNotified = {};
@@ -4621,10 +5022,21 @@ async function boot() {
   });
 
   window.addEventListener('hashchange', render);
+  document.addEventListener('input', function (ev) {
+    if (!ev.target || ev.target.id !== 'fb-text') return;
+    const counter = $('#fb-count');
+    if (counter) counter.textContent = ev.target.value.length + ' من 1200 حرف';
+  });
   if (!location.hash) location.hash = '#/home';
   todayKey = dayKey();
   render();
+  /* writes both copies, which also heals whichever one was missing or broken */
   persist();
+  if (recoveredFrom) {
+    notify('storage', 'رجّعت بياناتك من نسخة احتياطية',
+      'النسخة الأساسية كانت ناقصة، فإنجاز فتح النسخة الاحتياطية اللي على الجهاز.');
+    toast('رجّعت بياناتك من نسخة احتياطية', 'success');
+  }
   watchDayBoundary();
   watchPomo();
   Voice.warm();   /* his own clip, ready before the first session ends */

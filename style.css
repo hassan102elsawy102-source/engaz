@@ -1136,6 +1136,12 @@ html[data-theme="night"] .hero .chip.green{color:#2f6b41}
 }
 
 /* ---------- كارت رسالة الافتتاح ---------- */
+.fb-prompt{position:relative;border-color:rgba(138,90,48,.34);background:linear-gradient(180deg,#fff7ea 0%,#f7ecda 100%)}
+.fb-prompt .open-notice-x{top:8px;left:8px}
+.fb-prompt p{margin:0;padding-left:34px}
+html[data-theme="night"] .fb-prompt{background:linear-gradient(180deg,#2b1e14 0%,#231810 100%);border-color:rgba(232,199,154,.26)}
+.fb-row{display:flex;gap:8px;align-items:center}
+.fb-addr{font-family:var(--font-mono,monospace);font-size:12.5px;direction:ltr;text-align:left;word-break:break-all}
 .open-notice{
   position:fixed;inset:0;z-index:118;display:grid;place-items:center;padding:22px;
   background:rgba(38,24,13,.55);
