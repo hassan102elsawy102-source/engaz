@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.16.8',
+  version: '1.16.9',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -278,8 +278,12 @@ function moneyHtml(cents, opts) {
 const STORE = {
   idbPrimary: 'state',
   idbBackup: 'state-backup',
+  /* a copy that is only ever written when a save would shrink the data, and
+     never rotated away: it is the last line of defence against a bad build */
+  idbSafety: 'state-safety',
   lsPrimary: APP.dbName + ':state',          /* the key every version has used */
   lsBackup: APP.dbName + ':state:backup',
+  lsSafety: APP.dbName + ':state:safety',
   /* keys an older build may have left behind: read, then migrated forward */
   legacy: ['engaz-state', 'engaz_state', 'engaz:state', 'engazState', 'engaz-state-v1'],
   backupEveryMs: 10 * 60 * 1000,
@@ -304,15 +308,23 @@ function looksLikeState(v) {
 }
 
 /** does this snapshot hold anything worth protecting? */
+/* how much of his own work a snapshot holds. The six store items that every
+   fresh install seeds are NOT his work, so they must not count as content -
+   otherwise a blank state looks "full" and the overwrite guard lets it through. */
+function contentScore(v) {
+  if (!looksLikeState(v)) return 0;
+  const own = (Array.isArray(v.products) ? v.products : []).filter(function (p) { return p && !p.seeded; });
+  const ownPurchases = (Array.isArray(v.purchases) ? v.purchases : []).filter(function (p) { return p && !p.seeded; });
+  return (v.tasks.length * 10) + (v.ledger.length * 5) +
+    (own.length * 3) + ownPurchases.length +
+    ((Array.isArray(v.goals) ? v.goals : []).length) +
+    (Number(v.wallet.balance) ? 5 : 0) +
+    (Number((v.stats || {}).xp) ? 3 : 0) +
+    (((v.profile || {}).name) ? 2 : 0);
+}
+
 function stateHasContent(v) {
-  if (!looksLikeState(v)) return false;
-  const bal = Number(v.wallet.balance) || 0;
-  const xp = Number((v.stats || {}).xp) || 0;
-  return v.tasks.length > 0 || v.ledger.length > 0 || bal !== 0 || xp !== 0 ||
-    (Array.isArray(v.products) && v.products.length > 0) ||
-    (Array.isArray(v.purchases) && v.purchases.length > 0) ||
-    (Array.isArray(v.goals) && v.goals.length > 0) ||
-    !!((v.profile || {}).name);
+  return contentScore(v) > 0;
 }
 
 /** a stored value in any shape we have ever written -> a state object or null */
@@ -387,7 +399,7 @@ const EngazStorage = (function () {
     async load() {
       const copies = [];
       if (!idbBroken) {
-        const keys = [STORE.idbPrimary, STORE.idbBackup];
+        const keys = [STORE.idbPrimary, STORE.idbBackup, STORE.idbSafety];
         for (let i = 0; i < keys.length; i++) {
           try {
             const v = parseStored(await idb.get(keys[i]));
@@ -399,7 +411,7 @@ const EngazStorage = (function () {
           }
         }
       }
-      [STORE.lsPrimary, STORE.lsBackup].concat(STORE.legacy).forEach(function (key) {
+      [STORE.lsPrimary, STORE.lsBackup, STORE.lsSafety].concat(STORE.legacy).forEach(function (key) {
         const v = parseStored(lsGet(key));
         if (v) copies.push({ where: 'ls', key: key, value: v });
       });
@@ -448,6 +460,17 @@ const EngazStorage = (function () {
       if (!idbBroken) idb.set(STORE.idbBackup, previous).catch(function () {});
     },
 
+    /* keep the richest copy we have ever seen, before it can be replaced */
+    keepSafety(previous) {
+      try {
+        const existing = parseStored(lsGet(STORE.lsSafety));
+        if (existing && contentScore(existing) >= contentScore(previous)) return;
+        const text = JSON.stringify(previous);
+        if (text.length <= STORE.mirrorMaxBytes) lsSet(STORE.lsSafety, text);
+        if (!idbBroken) idb.set(STORE.idbSafety, previous).catch(function () {});
+      } catch (e) {}
+    },
+
     saveIdb(snapshot) {
       if (idbBroken) return Promise.resolve(false);
       return idb.set(STORE.idbPrimary, snapshot)
@@ -461,21 +484,50 @@ const EngazStorage = (function () {
 
     async save(snapshot, opts) {
       opts = opts || {};
+      const current = parseStored(lsGet(STORE.lsPrimary)) || parseStored(lsGet(STORE.lsBackup));
       if (!opts.force) {
-        const current = parseStored(lsGet(STORE.lsPrimary)) || parseStored(lsGet(STORE.lsBackup));
         if (stateHasContent(current) && !stateHasContent(snapshot)) {
           console.warn('[Engaz] refused: an empty state cannot replace saved data');
           return false;
         }
+      }
+      /* anything that would leave him with less than he had gets a safety copy
+         first, including a forced save (reset, import, restore) */
+      if (current && contentScore(snapshot) < contentScore(current)) {
+        defaultAdapter.keepSafety(current);
       }
       defaultAdapter.mirror(snapshot, opts);
       await defaultAdapter.saveIdb(snapshot);
       return true;
     },
 
+    /* every copy still on the device, for the restore screen */
+    async list() {
+      const out = [];
+      if (!idbBroken) {
+        const keys = [STORE.idbPrimary, STORE.idbBackup, STORE.idbSafety];
+        for (let i = 0; i < keys.length; i++) {
+          try {
+            const v = parseStored(await idb.get(keys[i]));
+            if (v) out.push({ where: 'idb', key: keys[i], value: v });
+          } catch (e) {}
+        }
+      }
+      [STORE.lsPrimary, STORE.lsBackup, STORE.lsSafety].concat(STORE.legacy).forEach(function (key) {
+        const v = parseStored(lsGet(key));
+        if (v) out.push({ where: 'ls', key: key, value: v });
+      });
+      out.sort(function (a, b) {
+        return (contentScore(b.value) - contentScore(a.value)) || (snapshotRev(b.value) - snapshotRev(a.value));
+      });
+      return out;
+    },
+
     async clear() {
       try { await idb.del(STORE.idbPrimary); } catch (e) {}
       try { await idb.del(STORE.idbBackup); } catch (e) {}
+      /* the safety copy is deliberately kept: an accidental «ابدأ من جديد»
+         must stay recoverable from the settings screen */
       lsDel(STORE.lsPrimary);
       lsDel(STORE.lsBackup);
       STORE.legacy.forEach(lsDel);
@@ -494,6 +546,8 @@ const EngazStorage = (function () {
       adapter = next;
     },
     load() { return adapter.load(); },
+    list() { return adapter.list ? adapter.list() : Promise.resolve([]); },
+    keepSafety(state) { return adapter.keepSafety ? adapter.keepSafety(state) : false; },
     save(state, opts) { return adapter.save ? adapter.save(state, opts) : Promise.resolve(false); },
     mirror(state, opts) { return adapter.mirror ? adapter.mirror(state, opts) : false; },
     saveIdb(state) { return adapter.saveIdb ? adapter.saveIdb(state) : Promise.resolve(false); },
@@ -4386,6 +4440,8 @@ function settingsScreen() {
         '<button class="btn btn-ghost btn-sm" data-act="export"><svg class="ico"><use href="#i-download"/></svg> تصدير نسخة</button>' +
         '<button class="btn btn-ghost btn-sm" data-act="import"><svg class="ico"><use href="#i-back"/></svg> استرجاع نسخة</button>' +
       '</div>' +
+      '<button class="btn btn-ghost btn-block btn-sm" style="margin-top:8px" data-act="restore-backup">' +
+        '<svg class="ico"><use href="#i-back"/></svg> النسخ المحفوظة على الجهاز</button>' +
       '<input type="file" id="importFile" accept="application/json" hidden>' +
     '</div>' +
 
@@ -4965,6 +5021,63 @@ HANDLERS.import = function () {
   input.click();
 };
 
+/* ---------------------------- استرجاع نسخة ------------------------------ */
+/*
+   كل نسخة لسه موجودة على الجهاز (الأساسية، الاحتياطية، نسخة الأمان، ومفاتيح
+   قديمة) بتتعرض هنا بتاريخها وعدد مهامها ورصيدها، وبضغطة واحدة ترجعها.
+   النسخة الحالية بتتحفظ في نسخة الأمان قبل الاستبدال، فحتى الاختيار الغلط
+   مش بيضيّع اللي موجود.
+*/
+HANDLERS['restore-backup'] = async function () {
+  let copies = [];
+  try { copies = await EngazStorage.list(); } catch (e) { copies = []; }
+  const rows = copies.map(function (c, i) {
+    const v = c.value || {};
+    const tasks = (v.tasks || []).length;
+    const bal = (v.wallet || {}).balance || 0;
+    const name = (v.profile || {}).name || 'بدون اسم';
+    const when = v.savedAt ? fmtDate(v.savedAt, true) : 'وقت غير معروف';
+    return '<button class="btn btn-ghost btn-block btn-sm" style="margin-top:8px;text-align:start" data-restore="' + i + '">' +
+        '<b>' + esc(name) + '</b> · ' + tasks + ' مهمة · ' + esc(fmtMoney(bal)) +
+        '<br><span class="tiny muted">' + esc(when) + '</span>' +
+      '</button>';
+  }).join('');
+  openModal({
+    title: 'استرجاع نسخة سابقة',
+    body: copies.length
+      ? '<p class="tiny muted">دي النسخ اللي لسه موجودة على الجهاز، الأكبر الأول. اختار اللي عايز ترجعها.</p>' + rows
+      : '<p class="sm dim">مفيش أي نسخة محفوظة على الجهاز.</p>',
+    footer: '<button class="btn btn-ghost" data-close-modal>إغلاق</button>',
+    onMount: function () {
+      Array.prototype.forEach.call(document.querySelectorAll('[data-restore]'), function (btn) {
+        btn.addEventListener('click', function () {
+          const copy = copies[Number(btn.dataset.restore)];
+          if (!copy) return;
+          confirmDialog({
+            title: 'ترجع النسخة دي؟',
+            message: 'اللي على الجهاز دلوقتي هيتستبدل بالنسخة اللي اخترتها. النسخة الحالية بتتحفظ في نسخة الأمان قبل الاستبدال.',
+            confirmText: 'رجّعها'
+          }).then(async function (ok) {
+            if (!ok) return;
+            try {
+              await EngazStorage.save(copy.value, { force: true });
+              state = migrate(copy.value);
+              revCounter = Math.max(revCounter, snapshotRev(state));
+              await EngazStorage.save(stampSnapshot(), { force: true });
+              closeModal();
+              navigate('home');
+              render();
+              toast('رجعت النسخة اللي اخترتها', 'success');
+            } catch (err) {
+              handleError(err);
+            }
+          });
+        });
+      });
+    }
+  });
+};
+
 HANDLERS['reset-all'] = function () {
   confirmDialog({
     title: 'تبدأ من جديد على الجهاز ده؟',
@@ -4975,6 +5088,8 @@ HANDLERS['reset-all'] = function () {
     try {
       if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
       await saveChain;
+      /* keep what he had, so a wrong tap can still be undone */
+      if (stateHasContent(state)) EngazStorage.keepSafety(stampSnapshot());
       await EngazStorage.clear();
       try { localStorage.removeItem(DHIKR_OPEN_KEY); } catch (e) {}
       state = blankState();
