@@ -1187,3 +1187,14 @@ html[data-theme="night"] .open-notice-card{
   border-color:rgba(232,199,154,.22);
 }
 html[data-theme="night"] .open-notice-x{background:rgba(232,199,154,.10);color:#d8bd96}
+
+/* ---------------------------------------------------------------------------
+   1.18.0 — سكاشن المهام: كل يوم سكشن لوحده بتاريخه، واللي خلص بيروح تحت
+   --------------------------------------------------------------------------- */
+.day-sec{margin-top:16px}
+.screen .day-sec:first-of-type{margin-top:4px}
+.day-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;
+  padding:0 3px 9px;border-bottom:1px solid var(--line-soft);margin-bottom:10px}
+.day-head strong{font-size:13.5px;font-weight:800;color:var(--text);display:flex;align-items:center;gap:6px}
+.day-head strong .ico{width:15px;height:15px;color:var(--accent-ink)}
+.day-meta{font-size:11.5px;color:var(--muted);letter-spacing:.2px;white-space:nowrap}

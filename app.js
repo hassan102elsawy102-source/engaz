@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.17.0',
+  version: '1.18.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -3221,41 +3221,126 @@ HANDLERS['toggle-widget'] = function (id) {
 
 /* ------------------------------ tasks screen ---------------------------- */
 
-function tasksScreen() {
-  const todayList = state.tasks.filter(isTodayListTask);
-  const history = state.tasks.filter(isHistoryTask);
+/* ---------------------------- سكاشن المهام ----------------------------- */
+/*
+   المهام بقت سكاشن مش كوم فوق بعضه:
+     · كل يوم في سكشن لوحده، والأحدث فوق، وعلى كل سكشن تاريخه؛
+     · جوه اليوم: اللي لسه ماخلصش فوق، واللي خلص بيروح تحت خالص؛
+     · وأي مهمة من يوم فات ولسه ماخلصتش بتتجمع في سكشن «متأجل» لوحده.
+   اليوم اللي بتتحسب عليه المهمة هو اليوم اللي اتكتبت فيه (createdAt)،
+   فمفيش أي تغيير في شكل البيانات المحفوظة ولا في مفاتيحها.
+*/
 
-  const counts = {
-    all: todayList.length,
-    active: todayList.filter((t) => t.status === 'active').length,
-    pending: todayList.filter((t) => t.status === 'pending').length,
-    approved: todayList.filter((t) => t.status === 'approved').length,
-    overdue: todayList.filter(isOverdue).length
-  };
-  let list = todayList.slice();
-  if (taskFilter === 'active') list = list.filter((t) => t.status === 'active');
-  else if (taskFilter === 'pending') list = list.filter((t) => t.status === 'pending');
-  else if (taskFilter === 'approved') list = list.filter((t) => t.status === 'approved');
-  else if (taskFilter === 'overdue') list = list.filter(isOverdue);
-  list.sort(function (a, b) {
-    /* today's own tasks first; the carried-over ones sit below them */
-    const ca = isCarriedTask(a) ? 1 : 0;
-    const cb = isCarriedTask(b) ? 1 : 0;
-    if (ca !== cb) return ca - cb;
-    const rank = { active: 0, pending: 1, approved: 2 };
-    const score = function (t) { return isOverdue(t) ? -1 : rank[t.status]; };
-    const ra = score(a);
-    const rb = score(b);
+/** اليوم اللي اتكتبت فيه المهمة — ولو مش معروف، يوم استحقاقها، وأخيرًا النهاردة */
+function taskDay(t) {
+  const iso = t && t.createdAt;
+  const d = iso ? new Date(iso) : null;
+  if (d && !isNaN(d.getTime())) return dayKey(d);
+  if (t && t.due) return t.due;
+  return todayKey;
+}
+
+/** 25/12 */
+function shortDate(key) {
+  const p = String(key || '').split('-');
+  return p.length === 3 ? p[2] + '/' + p[1] : '';
+}
+
+/** عنوان السكشن: النهاردة / إمبارح / 25 ديسمبر */
+function dayTitle(key) {
+  if (key === todayKey) return 'النهاردة';
+  if (key === dayKey(addDays(new Date(), -1))) return 'إمبارح';
+  const d = new Date(key + 'T00:00:00');
+  return isNaN(d.getTime()) ? shortDate(key) : (d.getDate() + ' ' + AR_MONTHS[d.getMonth()]);
+}
+
+/** جوه اليوم: الشغال الأول، وبعده اللي مستني اعتماد، واللي خلص آخر حاجة */
+function sortDayTasks(list) {
+  const rank = { active: 0, pending: 1, approved: 2 };
+  return list.slice().sort(function (a, b) {
+    const ra = rank[a.status] == null ? 1 : rank[a.status];
+    const rb = rank[b.status] == null ? 1 : rank[b.status];
     if (ra !== rb) return ra - rb;
+    if (a.status === 'approved' && b.status === 'approved') {
+      return new Date(b.approvedAt || b.completedAt || b.createdAt) -
+             new Date(a.approvedAt || a.completedAt || a.createdAt);
+    }
+    const oa = isOverdue(a) ? 0 : 1;
+    const ob = isOverdue(b) ? 0 : 1;
+    if (oa !== ob) return oa - ob;
     if (a.due && b.due && a.due !== b.due) return a.due.localeCompare(b.due);
     return new Date(b.createdAt) - new Date(a.createdAt);
   });
+}
+
+function daySection(key, tasks) {
+  if (!tasks.length) return '';
+  const done = tasks.filter(function (t) { return t.status === 'approved'; }).length;
+  return '<section class="day-sec">' +
+    '<div class="day-head">' +
+      '<strong>' + esc(dayTitle(key)) + '</strong>' +
+      '<span class="day-meta">' + esc(shortDate(key)) + ' · ' + tasks.length + (tasks.length === 1 ? ' مهمة' : ' مهام') +
+        (done ? ' · ' + done + ' خلصت' : '') + '</span>' +
+    '</div>' +
+    '<div class="list">' + tasks.map(taskRow).join('') + '</div>' +
+  '</section>';
+}
+
+function carriedSection(tasks) {
+  if (!tasks.length) return '';
+  return '<section class="day-sec">' +
+    '<div class="day-head">' +
+      '<strong><svg class="ico"><use href="#i-clock"/></svg> متأجل</strong>' +
+      '<span class="day-meta">' + tasks.length + (tasks.length === 1 ? ' مهمة' : ' مهام') + ' من أيام فاتت</span>' +
+    '</div>' +
+    '<div class="list">' + tasks.map(taskRow).join('') + '</div>' +
+  '</section>';
+}
+
+function tasksScreen() {
+  /* المتأجل: مهام من يوم فات ولسه ماخلصتش — ليها سكشن لوحدها */
+  const carried = state.tasks.filter(isCarriedTask);
+  const rest = state.tasks.filter(function (t) { return !isCarriedTask(t); });
+
+  const groups = {};
+  rest.forEach(function (t) {
+    const k = taskDay(t);
+    (groups[k] = groups[k] || []).push(t);
+  });
+  const days = Object.keys(groups).sort().reverse();
+
+  const match = function (t) {
+    if (taskFilter === 'active') return t.status === 'active';
+    if (taskFilter === 'pending') return t.status === 'pending';
+    if (taskFilter === 'approved') return t.status === 'approved';
+    if (taskFilter === 'overdue') return isOverdue(t);
+    return true;
+  };
+
+  const counts = {
+    all: state.tasks.length,
+    active: state.tasks.filter(function (t) { return t.status === 'active'; }).length,
+    pending: state.tasks.filter(function (t) { return t.status === 'pending'; }).length,
+    approved: state.tasks.filter(function (t) { return t.status === 'approved'; }).length,
+    overdue: state.tasks.filter(isOverdue).length
+  };
+
+  const carriedShown = sortDayTasks(carried.filter(match));
+  const sections = days.map(function (k) {
+    return { key: k, tasks: sortDayTasks(groups[k].filter(match)) };
+  }).filter(function (s) { return s.tasks.length; });
+
+  const todaySections = sections.filter(function (s) { return s.key === todayKey; });
+  const pastSections = sections.filter(function (s) { return s.key !== todayKey; });
+  const shownPast = historyOpen ? pastSections.slice(0, 120) : pastSections.slice(0, 7);
+  const hiddenDays = pastSections.length - shownPast.length;
+  const anything = carriedShown.length || todaySections.length || shownPast.length;
 
   const filters = [
-    { id: 'all', name: 'النهاردة', n: counts.all },
+    { id: 'all', name: 'الكل', n: counts.all },
     { id: 'active', name: 'قيد التنفيذ', n: counts.active },
     { id: 'pending', name: 'بانتظار الاعتماد', n: counts.pending },
-    { id: 'approved', name: 'خلصت النهاردة', n: counts.approved },
+    { id: 'approved', name: 'خلصت', n: counts.approved },
     { id: 'overdue', name: 'متأخرة', n: counts.overdue }
   ];
 
@@ -3265,21 +3350,25 @@ function tasksScreen() {
   '<section class="screen">' +
     '<div class="between">' +
       '<div><h1 style="font-size:19px;font-weight:800">المهام</h1>' +
-      '<p class="tiny muted">النهاردة · ' + esc(AR_DAYS[now.getDay()]) + ' ' + now.getDate() + ' ' + AR_MONTHS[now.getMonth()] + ' — قايمة النهاردة بس، وكل يوم بتبدأ فاضية.</p></div>' +
+      '<p class="tiny muted">كل يوم في سكشن لوحده بتاريخه، والأحدث فوق — واللي خلص بيروح تحت.</p></div>' +
       '<button class="btn btn-primary btn-sm" data-act="add-task"><svg class="ico"><use href="#i-plus"/></svg> جديدة</button>' +
     '</div>' +
     '<div class="filters">' +
       filters.map((f) => '<button class="' + (taskFilter === f.id ? 'active' : '') + '" data-act="filter-tasks" data-id="' + f.id + '">' + f.name + ' (' + f.n + ')</button>').join('') +
     '</div>' +
-    (list.length ? '<div class="list">' + list.map(taskRow).join('') + '</div>' :
+    (anything ?
+      todaySections.map(function (s) { return daySection(s.key, s.tasks); }).join('') +
+      carriedSection(carriedShown) +
+      shownPast.map(function (s) { return daySection(s.key, s.tasks); }).join('') +
+      (hiddenDays > 0 ? '<button class="btn btn-ghost btn-sm btn-block" data-act="toggle-history" style="margin-top:10px">اعرض ' + hiddenDays + ' يوم كمان</button>' : '')
+      :
       '<div class="card"><div class="empty"><svg class="ico"><use href="#i-tasks"/></svg>' +
-        '<strong>' + (taskFilter === 'all' ? 'مفيش مهام النهاردة' : 'مفيش مهام في الفلتر ده') + '</strong>' +
+        '<strong>' + (taskFilter === 'all' ? 'مفيش مهام لسه' : 'مفيش مهام في الفلتر ده') + '</strong>' +
         '<p>' + (taskFilter === 'all'
-          ? 'اكتب مهام النهاردة، وأي مهمة ماخلصتهاش هتفضل فوق بكرة بعلامة «متأجل».'
+          ? 'اكتب أول مهمة، وكل يوم هيبقى في سكشن لوحده، واللي ماخلصتهوش هتلاقيه في «متأجل».'
           : 'جرّب فلتر تاني، أو أضف مهمة جديدة.') + '</p>' +
         '<button class="btn btn-primary btn-sm" data-act="add-task" style="margin-top:8px"><svg class="ico"><use href="#i-plus"/></svg> أضف مهمة</button>' +
       '</div></div>') +
-    historySection(history) +
   '</section>';
 }
 /* ==========================================================================
