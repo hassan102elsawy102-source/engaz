@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.16.9',
+  version: '1.17.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -24,6 +24,11 @@ const APP = {
    بعد trim وتصغير الحروف — الكلمة نفسها مش مكتوبة في الكود ولا بتتعرض في الواجهة. */
 const DEFAULT_NOTICE = 'أهلاً بيك يا صاحبي.\nخلّص مهمة واحدة النهاردة، والباقي هييجي لوحده.';
 const SUPERVISOR_HASH = 'bf3533061a190fca9652e19fc0ebbbf35585c6b6fbbaa8a1c44e23044a926b14';
+
+/* النص نفسه بقى محفوظ على السيرفر (جدول notice)، والجهاز بيحتفظ بآخر نسخة
+   وصلته تحت المفتاح ده عشان الكارت يظهر حتى لو الشبكة وقعت. */
+const NOTICE_CACHE_KEY = 'engaz-notice';
+const NOTICE_TIMEOUT_MS = 6000;
 
 /* الفيدباك بيروح على الإيميل ده من تطبيق الإيميل اللي على جهاز المستخدم —
    مفيش سيرفر بيستقبل حاجة، ومفيش بيانات بتطلع من الجهاز غير لما هو يبعت. */
@@ -4490,8 +4495,98 @@ function supervisorMatch(raw) {
     .catch(function () { return false; });
 }
 
+/* ------------------- رسالة الافتتاح: النص على السيرفر -------------------- */
+/*
+   النص بقى في جدول صغير على Supabase (صف واحد)، فكل الأجهزة بتقرا نفس الكلام،
+   وأي تعديل من «المشرف» بيبان للناس أول ما يفتحوا التطبيق — من غير ما نستنى
+   كاش. القراءة عامة (النص نفسه مش سر)، والكتابة من دالة على السيرفر بتتحقق من
+   كلمة سر المشرف هناك، فمفيش مفتاح كتابة في الكود.
+
+   على الجهاز بنحتفظ بآخر نص وصل (NOTICE_CACHE_KEY): الكارت بيظهر بيه فورًا،
+   ولو الشبكة وقعت يفضل هو، ولو السيرفر رد بنص جديد بيتغيّر في مكانه.
+*/
+let serverNotice = null;              /* { body, updated_at } آخر نص من السيرفر */
+let noticeDismissedThisRun = false;   /* قفله بنفسه في الفتحة دي */
+let supervisorPass = '';              /* كلمة السر اللي اتأكدت — في الذاكرة بس */
+
+/* النص المعروض: اللي على السيرفر لو حد نشره، وإلا نسخة الجهاز زي الأول.
+   الصف لسه edited=false معناه إن محدش نشر من المشرف، فالجهاز بيعرض نصه. */
 function noticeText() {
+  if (serverNotice && serverNotice.edited && typeof serverNotice.body === 'string') {
+    return String(serverNotice.body).trim();
+  }
   return String((state && state.settings && state.settings.notice) || '').trim();
+}
+
+function readNoticeCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(NOTICE_CACHE_KEY) || 'null');
+    if (raw && typeof raw.body === 'string') return raw;
+  } catch (e) {}
+  return null;
+}
+
+function writeNoticeCache(body, updatedAt, edited) {
+  try {
+    localStorage.setItem(NOTICE_CACHE_KEY, JSON.stringify({
+      body: String(body == null ? '' : body),
+      edited: !!edited,
+      updated_at: updatedAt || new Date().toISOString()
+    }));
+  } catch (e) {}
+}
+
+/* بيجيب النص من السيرفر. null يعني مفيش شبكة أو الرد مش مفهوم */
+function fetchNotice() {
+  return new Promise(function (resolve) {
+    let settled = false;
+    const finish = function (v) { if (!settled) { settled = true; resolve(v); } };
+    const timer = setTimeout(function () { finish(null); }, NOTICE_TIMEOUT_MS);
+    try {
+      fetch(JOINS_API + '/rest/v1/notice?id=eq.1&select=body,edited,updated_at', {
+        headers: { 'apikey': JOINS_KEY, 'Authorization': 'Bearer ' + JOINS_KEY },
+        cache: 'no-store'
+      }).then(function (r) {
+        clearTimeout(timer);
+        if (!r || !r.ok) return finish(null);
+        return r.json().then(function (rows) {
+          const row = Array.isArray(rows) ? rows[0] : rows;
+          if (!row || typeof row.body !== 'string') return finish(null);
+          finish({ body: row.body, edited: !!row.edited, updated_at: row.updated_at || null });
+        }).catch(function () { finish(null); });
+      }).catch(function () { clearTimeout(timer); finish(null); });
+    } catch (e) { clearTimeout(timer); finish(null); }
+  });
+}
+
+/* بيتنادى مرة عند الفتح: الكاش فورًا، والسيرفر بيصحّحه بعد لحظة */
+function loadNotice() {
+  const cached = readNoticeCache();
+  if (cached) {
+    serverNotice = cached;
+    refreshNoticeCard();   /* الكارت ياخد آخر نص معروف قبل أي شبكة */
+  }
+  fetchNotice().then(function (fresh) {
+    if (!fresh) return;
+    const changed = !serverNotice || serverNotice.body !== fresh.body || !!serverNotice.edited !== !!fresh.edited;
+    serverNotice = fresh;
+    writeNoticeCache(fresh.body, fresh.updated_at, fresh.edited);
+    if (changed) refreshNoticeCard();
+  }).catch(function () {});
+}
+
+/* النص اتغير تحتينا والكارت مفتوح: نغيّره من غير ما نعيد رسم الشاشة */
+function refreshNoticeCard() {
+  const el = $('#openNotice');
+  if (!el) return;
+  const text = noticeText();
+  if (!text) { el.hidden = true; return; }
+  const body = $('#openNoticeText');
+  if (body) body.textContent = text;
+  if (noticeDismissedThisRun) return;              /* قفله بنفسه في الفتحة دي */
+  const welcome = $('#welcome');
+  if (welcome && !welcome.hidden) return;          /* أول فتح: خطوة الترحيب الأول */
+  el.hidden = false;
 }
 
 /* بيتنادى عند فتح التطبيق بس (boot)، مش مع كل رِندر */
@@ -4508,8 +4603,36 @@ function showOpenNotice() {
 }
 
 function hideOpenNotice() {
+  noticeDismissedThisRun = true;
   const el = $('#openNotice');
   if (el) el.hidden = true;
+}
+
+/* الحفظ على السيرفر. النتيجة { ok } أو { ok:false, reason } */
+function publishNotice(text) {
+  return new Promise(function (resolve) {
+    let settled = false;
+    const finish = function (v) { if (!settled) { settled = true; resolve(v); } };
+    const timer = setTimeout(function () { finish({ ok: false, reason: 'timeout' }); }, 15000);
+    try {
+      fetch(JOINS_API + '/rest/v1/rpc/set_notice', {
+        method: 'POST',
+        headers: {
+          'apikey': JOINS_KEY,
+          'Authorization': 'Bearer ' + JOINS_KEY,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ p_body: String(text || ''), p_pass: String(supervisorPass || '') })
+      }).then(function (r) {
+        clearTimeout(timer);
+        if (!r || !r.ok) return finish({ ok: false, reason: 'http-' + (r ? r.status : '0') });
+        return r.json().then(function (b) {
+          if (!b || !b.ok) return finish({ ok: false, reason: (b && b.reason) || 'refused' });
+          finish({ ok: true, body: typeof b.body === 'string' ? b.body : text, updated_at: b.updated_at || null });
+        }).catch(function () { finish({ ok: false, reason: 'bad-response' }); });
+      }).catch(function () { clearTimeout(timer); finish({ ok: false, reason: 'network' }); });
+    } catch (e) { clearTimeout(timer); finish({ ok: false, reason: 'network' }); }
+  });
 }
 
 HANDLERS.supervisor = function () {
@@ -4532,6 +4655,7 @@ HANDLERS.supervisor = function () {
             if (input) { input.value = ''; try { input.focus(); } catch (e) {} }
             return;
           }
+          supervisorPass = String(input ? input.value : '');
           noticeEditor();
         });
       };
@@ -4548,25 +4672,48 @@ HANDLERS.supervisor = function () {
 };
 
 function noticeEditor() {
+  const local = String((state && state.settings && state.settings.notice) || '').trim();
+  const onServer = noticeText();
+  const localDiffers = !!local && local !== onServer;
+  const draftText = localDiffers ? local : onServer;
   openModal({
     title: 'رسالة الافتتاح',
-    body: '<p class="sm dim" style="line-height:1.8;margin-bottom:12px">الكلام ده بيظهر في كارت صغير كل ما تفتح إنجاز، لحد ما تقفله بالـ ✕.</p>' +
+    body: '<p class="sm dim" style="line-height:1.8;margin-bottom:12px">الكلام ده بيظهر في كارت صغير كل ما يفتح أي حد إنجاز، وبيتحفظ على السيرفر عشان كل الناس تشوفه أول ما تفتح.</p>' +
+      (localDiffers ? '<p class="tiny" style="line-height:1.8;margin-bottom:12px">فيه نسخة قديمة على الجهاز ده مش زي اللي على السيرفر. لو حفظت، النسخة اللي تحت دي هي اللي هتظهر للناس كلهم.</p>' : '') +
       '<div class="field"><label for="noticeDraft">نص الرسالة</label>' +
-        '<textarea class="textarea" id="noticeDraft" rows="5" maxlength="400">' + esc(noticeText()) + '</textarea>' +
+        '<textarea class="textarea" id="noticeDraft" rows="5" maxlength="400">' + esc(draftText) + '</textarea>' +
         '<span class="tiny muted">لو مسحت الكلام كله، الكارت مش هيظهر خالص.</span></div>',
     footer: '<button class="btn btn-ghost" data-close-modal>إلغاء</button>' +
-      '<button class="btn btn-primary" id="noticeSave">حفظ</button>',
+      '<button class="btn btn-primary" id="noticeSave">حفظ ونشر</button>',
     onMount: function () {
       const draft = $('#noticeDraft');
       const save = $('#noticeSave');
       if (draft) { try { draft.focus(); } catch (e) {} }
       if (!save) return;
       save.addEventListener('click', function () {
+        if (save.disabled) return;
         const next = String(draft ? draft.value : '').replace(/\s+$/, '').slice(0, 400);
-        commit('notice', function () { state.settings.notice = next; });
-        closeModal();
-        toast('اتحفظت الرسالة', 'success');
-        showOpenNotice();   /* يعرضها له على طول كمعاينة */
+        const label = save.textContent;
+        save.disabled = true;
+        save.textContent = 'بنحفظ…';
+        publishNotice(next).then(function (res) {
+          save.disabled = false;
+          save.textContent = label;
+          if (res && res.ok) {
+            serverNotice = { body: res.body, edited: true, updated_at: res.updated_at || new Date().toISOString() };
+            writeNoticeCache(serverNotice.body, serverNotice.updated_at, true);
+            commit('notice', function () { state.settings.notice = serverNotice.body; });
+            closeModal();
+            toast('اتحفظت الرسالة، وهتظهر لكل اللي بيفتحوا إنجاز', 'success');
+            noticeDismissedThisRun = false;
+            showOpenNotice();   /* يشوفها على طول كمعاينة */
+            return;
+          }
+          const why = (res && res.reason) === 'bad_password'
+            ? 'كلمة سر المشرف مش مقبولة على السيرفر.'
+            : 'مش قادر أوصل للسيرفر دلوقتي — الرسالة مااتنشرتش. جرّب تحفظ تاني.';
+          toast(why, 'error');
+        });
       });
     }
   });
@@ -5371,7 +5518,8 @@ async function boot() {
 
   wireWelcome();
   maybeWelcome();
-  showOpenNotice();   /* رسالة الافتتاح: كل فتحة، وبتقفل بالـ ✕ */
+  loadNotice();       /* آخر نص معروف من الكاش فورًا، والسيرفر بيصحّحه بعد لحظة */
+  showOpenNotice();   /* رسالة الافتتاح: آخر نسخة معروفة */
 
   /* only offer install when the browser actually says the app is installable */
   showInstallBanner();
