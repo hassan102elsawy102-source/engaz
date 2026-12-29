@@ -2,7 +2,7 @@
    Caches the app shell so the app opens and works offline.
    Bump CACHE_VERSION whenever the shell files change. */
 
-const CACHE_VERSION = 'engaz-v1.17.0';
+const CACHE_VERSION = 'engaz-v1.18.0';
 const SHELL = [
   './',
   './index.html',
