@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.20.0',
+  version: '1.21.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -88,6 +88,8 @@ const LEDGER_TYPES = {
   purchase:         { name: 'شراء مكافأة',        dir: 'out', icon: 'i-store'  },
   savings_allocate: { name: 'تخصيص للادخار',      dir: 'out', icon: 'i-target' },
   savings_release:  { name: 'استرجاع من الادخار', dir: 'in',  icon: 'i-wallet' },
+  transfer_in:      { name: 'فلوس وصلت',          dir: 'in',  icon: 'i-send'   },
+  transfer_out:     { name: 'تحويل فلوس',          dir: 'out', icon: 'i-send'   },
   reversal:         { name: 'قيد عكسي',           dir: 'neutral', icon: 'i-back' },
   adjustment:       { name: 'تسوية',              dir: 'neutral', icon: 'i-cog' }
 };
@@ -683,6 +685,9 @@ function migrate(saved) {
     merged.settings.push.taskHour = 9;
   }
   if (typeof merged.settings.voice !== 'boolean') merged.settings.voice = true;
+  /* حدود التحويل: بالقرش، والافتراضي من ١ لـ ١٠٠٠ جنيه */
+  if (!(Number(merged.settings.transferMin) >= 100)) merged.settings.transferMin = 100;
+  if (!(Number(merged.settings.transferMax) >= Number(merged.settings.transferMin))) merged.settings.transferMax = 100000;
   if (!merged.settings.customVoice || typeof merged.settings.customVoice !== 'object') merged.settings.customVoice = null;
   /* the bundled clips are gone: an old state's voiceSource and lastVoiceId are
      dropped, and a file he already saved plays whenever the switch is on */
@@ -764,6 +769,7 @@ function persist() {
     toast('مش قادر أحفظ البيانات. جرّب تقفل التطبيق وتفتحه تاني.', 'error');
   });
   schedulePushSync();   /* يحدّث مواعيد الإشعارات بعد أي تغيير، بتأخير صغير */
+  scheduleWalletSync();  /* يبعت أي حركة فلوس جديدة للسيرفر، بتأخير صغير */
   return saveChain;
 }
 
@@ -852,7 +858,9 @@ function postLedger(opts) {
     refType: opts.refType || null,
     refId: opts.refId || null,
     description: opts.description || (LEDGER_TYPES[opts.type] ? LEDGER_TYPES[opts.type].name : 'عملية'),
-    reversalOf: opts.reversalOf || null
+    reversalOf: opts.reversalOf || null,
+    /* حركة جاية من السيرفر (تحويل أو مزامنة): مش بتتبعت للسيرفر تاني */
+    server: !!opts.server
   };
   state.ledger.unshift(entry);
   state.wallet.balance = after;
@@ -3628,6 +3636,313 @@ HANDLERS.buy = function (id) {
    app.js (6) — wallet, ledger, wishlist / savings
    ========================================================================== */
 
+/* ==========================================================================
+   حساب المحفظة على السيرفر — الاسم، والرصيد اللي بيتبعت ويستقبل
+   --------------------------------------------------------------------------
+   قاعدة واحدة: الرصيد اللي بيتبعت منه بيتحسب على السيرفر، مش على الجهاز.
+   التطبيق بيبعت كل حركة جديدة في السجل (مكافأة/شراء) للسيرفر بمفتاح ثابت،
+   والسيرفر بيرفض أي حاجة تخلّي الرصيد تحت الصفر أو تعدّي السقف اليومي.
+   الفلوس اللي بتيجي من حد تاني ملهاش وجود على الجهاز غير بعد ما تنزل من
+   السيرفر، فهي اللي بتصحّح الرصيد المحلي لو الاتنين اختلفوا.
+   ========================================================================== */
+
+const WALLET_ACCOUNT_KEY = 'engaz-wallet-account';
+const WALLET_MIN_CENTS = 100;        /* أقل مبلغ للتحويل: ١ جنيه */
+const WALLET_MAX_CENTS = 10000000;   /* سقف السيرفر المطلق: ١٠٠٬٠٠٠ جنيه */
+
+const WALLET_REASONS = {
+  bad_name: 'الاسم لازم يكون من حرفين لـ ٢٤ حرف',
+  bad_pin: 'الرقم السري لازم من ٤ لـ ٨ أرقام',
+  name_taken: 'الاسم ده محجوز لحد تاني — اختار اسم غيره',
+  no_account: 'مفيش حساب بالاسم والرقم ده',
+  no_recipient: 'مفيش حد في إنجاز بالاسم ده',
+  self: 'مش هينفع تحوّل لنفسك',
+  insufficient: 'الرصيد مش كفاية',
+  bad_amount: 'المبلغ مش صحيح',
+  over_limit: 'المبلغ أكبر من الحد المسموح',
+  below_min: 'المبلغ أقل من الحد الأدنى',
+  above_max: 'المبلغ أكبر من الحد الأقصى',
+  daily_cap: 'وصلت لحد المزامنة النهاردة — هيكمّل بكرة',
+  network: 'مفيش نت — جرّب تاني'
+};
+
+let walletAccount = null;    /* { name, pin, balance, transfers, lastSync, lastPushedId, error } */
+let walletSyncing = false;
+let walletSyncTimer = null;
+let walletHintTimer = null;
+
+function walletAccountRead() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WALLET_ACCOUNT_KEY) || 'null');
+    if (raw && typeof raw.name === 'string' && typeof raw.pin === 'string' && raw.name && raw.pin) return raw;
+  } catch (e) {}
+  return null;
+}
+
+function walletAccountWrite(v) {
+  walletAccount = v;
+  try {
+    if (v) localStorage.setItem(WALLET_ACCOUNT_KEY, JSON.stringify(v));
+    else localStorage.removeItem(WALLET_ACCOUNT_KEY);
+  } catch (e) {}
+}
+
+function walletOn() { return !!(walletAccount && walletAccount.name && walletAccount.pin); }
+
+/** نفس توحيد الاسم اللي على السيرفر — للمقارنة السريعة على الجهاز بس */
+function walletKey(s) {
+  return String(s == null ? '' : s)
+    .replace(/[\u064B-\u0652\u0640\u0670\u200C\u200D]/g, '')
+    .replace(/[أإآٱىة]/g, function (c) { return ({ 'أ': 'ا', 'إ': 'ا', 'آ': 'ا', 'ٱ': 'ا', 'ى': 'ي', 'ة': 'ه' })[c] || c; })
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function walletLimits() {
+  let min = Number(state.settings.transferMin);
+  if (!(min >= WALLET_MIN_CENTS)) min = WALLET_MIN_CENTS;
+  let max = Number(state.settings.transferMax);
+  if (!(max >= min)) max = 100000;
+  max = Math.min(max, WALLET_MAX_CENTS);
+  return { min: Math.round(min), max: Math.round(max) };
+}
+
+function walletLedgerNum(e) {
+  const n = Number(String((e && e.id) || '').replace(/[^0-9]/g, ''));
+  return isFinite(n) ? n : 0;
+}
+
+/** الحركات اللي لسه ماوصلتش للسيرفر — الأقدم الأول */
+function walletPendingDeltas() {
+  if (!walletOn()) return [];
+  const last = Number(walletAccount.lastPushedId) || 0;
+  return state.ledger
+    .filter(function (e) { return !e.server && walletLedgerNum(e) > last; })
+    .slice()
+    .reverse()
+    .map(function (e) { return { ref: String(e.id), amount: e.amount, note: String(e.description || '').slice(0, 100) }; });
+}
+
+async function walletPushDeltas() {
+  const items = walletPendingDeltas();
+  if (!items.length) return { ok: true, applied: [] };
+  const r = await suRpc('wallet_delta_batch', {
+    p_name: walletAccount.name, p_pin: walletAccount.pin, p_items: items
+  });
+  if (r && r.ok) {
+    let maxRef = Number(walletAccount.lastPushedId) || 0;
+    (r.applied || []).forEach(function (ref) {
+      const n = Number(String(ref).replace(/[^0-9]/g, '')) || 0;
+      if (n > maxRef) maxRef = n;
+    });
+    if (maxRef > (Number(walletAccount.lastPushedId) || 0)) {
+      walletAccount.lastPushedId = maxRef;
+      walletAccountWrite(walletAccount);
+    }
+  }
+  return r || { ok: false, reason: 'network' };
+}
+
+/** يطبّق رصيد السيرفر على السجل المحلي — والإضافة بس هي اللي بتتقبل لو فيه تأخير */
+function walletApplyServer(balance, transfers, allowDecrease) {
+  if (typeof balance !== 'number' || !walletOn()) return false;
+  let changed = false;
+  try {
+    commit('wallet-sync', function () {
+      (transfers || []).forEach(function (t) {
+        if (!t || walletKey(t.to) !== walletKey(walletAccount.name)) return;
+        const refId = 'WT-' + t.id;
+        if (state.ledger.some(function (e) { return e.refId === refId; })) return;
+        const amt = Number(t.amount) || 0;
+        if (amt <= 0) return;
+        postLedger({ type: 'transfer_in', amount: amt,
+          description: 'فلوس وصلت من ' + (t.from || 'حد'),
+          refType: 'transfer', refId: refId, server: true });
+        changed = true;
+      });
+      let diff = balance - state.wallet.balance;
+      if (diff !== 0 && (allowDecrease || diff > 0)) {
+        if (state.wallet.balance + diff < 0) diff = -state.wallet.balance;
+        if (diff !== 0) {
+          postLedger({ type: diff > 0 ? 'transfer_in' : 'transfer_out', amount: diff,
+            description: 'مزامنة مع السيرفر', refType: 'sync', server: true });
+          changed = true;
+        }
+      }
+    });
+  } catch (err) {
+    console.warn('[Engaz] wallet apply failed', err);
+    return false;
+  }
+  return changed;
+}
+
+async function walletSync(opts) {
+  if (!walletOn() || walletSyncing) return;
+  if (navigator.onLine === false) return;
+  walletSyncing = true;
+  try {
+    const push = await walletPushDeltas();
+    const st = await suRpc('wallet_state', { p_name: walletAccount.name, p_pin: walletAccount.pin });
+    if (!st || !st.ok) {
+      const reason = (st && st.reason) || 'network';
+      if (reason === 'bad_pin' || reason === 'no_account') {
+        walletAccountWrite(null);      /* الرقم اتغير من جهاز تاني، أو الحساب مش موجود */
+      } else {
+        walletAccount.error = reason;
+        walletAccountWrite(walletAccount);
+      }
+      if (opts && opts.render) render();
+      return;
+    }
+    walletAccount.balance = st.balance;
+    walletAccount.transfers = st.transfers || [];
+    walletAccount.lastSync = Date.now();
+    walletAccount.error = (push && push.ok === false) ? (push.reason || null) : null;
+    walletAccountWrite(walletAccount);
+    const allowDecrease = !(push && push.ok === false);
+    const changed = walletApplyServer(st.balance, st.transfers, allowDecrease);
+    if (changed || (opts && opts.render)) render();
+  } catch (err) {
+    console.warn('[Engaz] wallet sync failed', err);
+  } finally {
+    walletSyncing = false;
+  }
+}
+
+function scheduleWalletSync() {
+  if (!walletOn() || walletSyncing) return;
+  if (walletSyncTimer) clearTimeout(walletSyncTimer);
+  walletSyncTimer = setTimeout(function () { walletSync(); }, 8000);
+}
+
+function walletBoot() {
+  const saved = walletAccountRead();
+  if (!saved) return;
+  walletAccount = saved;
+  walletSync({ render: false });
+}
+
+function walletMaxLedgerNum() {
+  return state.ledger.reduce(function (m, e) { return Math.max(m, walletLedgerNum(e)); }, 0);
+}
+
+async function walletClaim(name, pin) {
+  const seed = Math.max(0, Math.round(state.wallet.balance));
+  const r = await suRpc('wallet_claim', { p_name: name, p_pin: pin, p_seed: seed });
+  if (!r || !r.ok) return r || { ok: false, reason: 'network' };
+  /* الرصيد القديم اتزرع مرة واحدة كبداية: تاريخ الجهاز مايتبعتش تاني */
+  walletAccountWrite({ name: r.name, pin: pin, balance: r.balance, transfers: [],
+    lastSync: Date.now(), lastPushedId: walletMaxLedgerNum(), error: null });
+  await walletSync({ render: true });
+  return r;
+}
+
+async function walletLogin(name, pin) {
+  const r = await suRpc('wallet_state', { p_name: name, p_pin: pin });
+  if (!r || !r.ok) return r || { ok: false, reason: 'network' };
+  walletAccountWrite({ name: r.name, pin: pin, balance: r.balance, transfers: r.transfers || [],
+    lastSync: Date.now(), lastPushedId: walletMaxLedgerNum(), error: null });
+  await walletSync({ render: true });
+  return r;
+}
+
+async function walletSend(toName, amount, note) {
+  if (!walletOn()) return { ok: false, reason: 'no_account' };
+  const lim = walletLimits();
+  if (!(amount >= lim.min)) return { ok: false, reason: 'below_min' };
+  if (amount > lim.max) return { ok: false, reason: 'above_max' };
+  if (amount > state.wallet.balance) return { ok: false, reason: 'insufficient' };
+  if (walletKey(toName) === walletKey(walletAccount.name)) return { ok: false, reason: 'self' };
+  const r = await suRpc('wallet_transfer', {
+    p_name: walletAccount.name, p_pin: walletAccount.pin,
+    p_to: toName, p_amount: Math.round(amount), p_note: note ? String(note).slice(0, 60) : null
+  });
+  if (!r || !r.ok) return r || { ok: false, reason: 'network' };
+  try {
+    commit('wallet-transfer', function () {
+      postLedger({ type: 'transfer_out', amount: -Math.round(amount),
+        description: 'تحويل لـ ' + (r.to || toName),
+        refType: 'transfer', refId: 'WT-' + r.id, server: true });
+    });
+  } catch (err) {
+    console.warn('[Engaz] transfer ledger failed', err);
+  }
+  if (typeof r.balance === 'number') {
+    walletAccount.balance = r.balance;
+    walletAccountWrite(walletAccount);
+  }
+  await walletSync({ render: true });
+  return r;
+}
+
+/** سطر «الاسم موجود ولا لأ» تحت خانة الاسم */
+function walletNameHint(input, hintEl, mode) {
+  if (!input || !hintEl) return;
+  const v = input.value.trim();
+  if (v.length < 2) { hintEl.textContent = ''; hintEl.className = 'tiny muted'; hintEl.style.color = ''; return; }
+  suRpc('wallet_lookup', { p_name: v }).then(function (r) {
+    if (!r || !r.ok) return;
+    const sending = mode === 'transfer';
+    if (r.exists && sending) {
+      hintEl.textContent = '✓ موجود — هتحوّل لـ ' + (r.name || v);
+      hintEl.style.color = 'var(--money-in)';
+    } else if (r.exists) {
+      hintEl.textContent = 'الاسم ده محجوز — جرّب غيره';
+      hintEl.style.color = 'var(--money-out)';
+    } else if (sending) {
+      hintEl.textContent = 'مفيش حد في إنجاز بالاسم ده';
+      hintEl.style.color = 'var(--money-out)';
+    } else {
+      hintEl.textContent = 'الاسم متاح ✓';
+      hintEl.style.color = 'var(--money-in)';
+    }
+    hintEl.className = 'tiny';
+  });
+}
+
+function walletTransferRows(list, myName, limit) {
+  const rows = (list || []).slice(0, limit || 5);
+  if (!rows.length) return '';
+  return '<div class="ledger" style="margin-top:10px">' + rows.map(function (t) {
+    const incoming = walletKey(t.to) === walletKey(myName);
+    const amt = Number(t.amount) || 0;
+    return '<div class="ledger-row">' +
+      '<div class="ledger-ico ' + (incoming ? 'in' : 'out') + '"><svg class="ico"><use href="#i-send"/></svg></div>' +
+      '<div class="ledger-main"><strong class="ellipsis">' + (incoming ? 'من ' : 'إلى ') + esc(incoming ? t.from : t.to) + '</strong>' +
+        '<span>' + esc(fmtDate(t.at, true)) + (t.note ? ' · ' + esc(t.note) : '') + '</span></div>' +
+      '<div class="ledger-amt"><b class="' + (incoming ? 'pos' : 'neg') + '">' + esc(fmtMoney(incoming ? amt : -amt, { sign: true })) + '</b></div>' +
+    '</div>';
+  }).join('') + '</div>';
+}
+
+function walletTransferCard() {
+  const lim = walletLimits();
+  if (!walletOn()) {
+    return '<div class="card" id="walletTransferCard">' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-send"/></svg> تحويل فلوس</h3></div>' +
+      '<div class="note">عشان تحوّل فلوس لحد في إنجاز أو حد يحوّلك، احجز اسمك الأول — الاسم هو اللي بتتبعت عليه الفلوس.</div>' +
+      '<button class="btn btn-primary btn-block btn-sm" style="margin-top:10px" data-act="goto" data-id="settings">احجز اسمك من الإعدادات</button>' +
+    '</div>';
+  }
+  const transfers = walletAccount.transfers || [];
+  return '<div class="card" id="walletTransferCard">' +
+    '<div class="card-head"><h3><svg class="ico"><use href="#i-send"/></svg> تحويل فلوس</h3>' +
+      '<span class="chip green">' + esc(walletAccount.name) + '</span></div>' +
+    '<div class="sum"><span>رصيدك على السيرفر</span><b>' + esc(fmtMoney(walletAccount.balance || 0)) + '</b></div>' +
+    '<button class="btn btn-primary btn-block" style="margin-top:10px" data-act="wallet-transfer">' +
+      '<svg class="ico"><use href="#i-send"/></svg> حوّل فلوس لحد في إنجاز</button>' +
+    '<p class="tiny muted" style="margin-top:8px">الفلوس بتخرج منك وتوصل له في نفس اللحظة على السيرفر. الحد من ' +
+      esc(fmtMoney(lim.min)) + ' لـ ' + esc(fmtMoney(lim.max)) + ' — بتغيّرهم من الإعدادات.</p>' +
+    (walletAccount.error ? '<div class="note warn" style="margin-top:8px">' + esc(WALLET_REASONS[walletAccount.error] || 'المزامنة متأخرة') + '</div>' : '') +
+    (transfers.length
+      ? '<div class="between" style="margin-top:12px"><b class="sm">سجل التحويلات</b>' +
+        '<span class="tiny muted">' + transfers.length + ' حركة</span></div>' + walletTransferRows(transfers, walletAccount.name, 6)
+      : '<p class="tiny muted" style="margin-top:10px">لسه مفيش تحويلات.</p>') +
+  '</div>';
+}
+
 function walletScreen() {
   const rewards = state.ledger.filter((e) => e.type === 'task_reward' || e.type === 'pomo_reward').reduce((a, e) => a + e.amount, 0);
   const spent = state.ledger.filter((e) => e.type === 'purchase').reduce((a, e) => a + Math.abs(e.amount), 0);
@@ -3661,6 +3976,8 @@ function walletScreen() {
       (recent.length ? '<div class="ledger">' + recent.map(ledgerRow).join('') + '</div>'
         : '<div class="empty"><svg class="ico"><use href="#i-wallet"/></svg><strong>مفيش حركات</strong><p>اعتمد مهمة أو اشتري مكافأة وهتلاقيها هنا.</p></div>') +
     '</div>' +
+
+    walletTransferCard() +
 
     '<div class="card">' +
       '<div class="card-head"><h3><svg class="ico"><use href="#i-send"/></svg> التحويل للمحفظة الخارجية</h3></div>' +
@@ -3701,6 +4018,145 @@ HANDLERS.transfer = function () {
           toast('اتسجل الطلب (بدون تنفيذ)', 'info');
           render();
         } catch (err) { handleError(err); }
+      });
+    }
+  });
+};
+
+/* --------------------------- حساب المحفظة ---------------------------- */
+
+HANDLERS['wallet-claim'] = async function () {
+  const nameEl = $('#wa-name');
+  const pinEl = $('#wa-pin');
+  const name = nameEl ? nameEl.value.trim() : '';
+  const pin = pinEl ? pinEl.value.trim() : '';
+  if (name.length < 2) return toast('اكتب اسمك الأول', 'error');
+  if (!/^[0-9]{4,8}$/.test(pin)) return toast(WALLET_REASONS.bad_pin, 'error');
+  const r = await walletClaim(name, pin);
+  if (!r || !r.ok) return toast(WALLET_REASONS[(r && r.reason) || 'network'] || 'مش قادر أحجز الاسم', 'error');
+  toast('اسمك اتحجز: ' + r.name, 'success');
+  render();
+};
+
+HANDLERS['wallet-login-open'] = function () {
+  openModal({
+    title: 'ادخل على حسابك',
+    body: '<p class="sm dim" style="line-height:1.8">اكتب نفس الاسم والرقم السري اللي حجزت بيهم — كده ترجع لفلوسك على أي جهاز.</p>' +
+      '<form id="wlForm" novalidate>' +
+        '<div class="field"><label for="wl-name">اسمك</label>' +
+          '<input class="input" id="wl-name" maxlength="24" autocomplete="username"></div>' +
+        '<div class="field"><label for="wl-pin">الرقم السري</label>' +
+          '<input class="input" id="wl-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="current-password"></div>' +
+      '</form>',
+    footer: '<button class="btn btn-ghost" data-close-modal>إلغاء</button><button class="btn btn-primary" id="wlGo">ادخل</button>',
+    onMount: function (root, foot) {
+      $('#wlGo', foot).addEventListener('click', async function () {
+        const name = ($('#wl-name', root) || {}).value || '';
+        const pin = ($('#wl-pin', root) || {}).value || '';
+        if (name.trim().length < 2) return toast('اكتب اسمك', 'error');
+        if (!/^[0-9]{4,8}$/.test(pin.trim())) return toast(WALLET_REASONS.bad_pin, 'error');
+        const btn = this; btn.disabled = true; btn.textContent = 'بيدخل…';
+        const r = await walletLogin(name.trim(), pin.trim());
+        if (!r || !r.ok) {
+          btn.disabled = false; btn.textContent = 'ادخل';
+          return toast(WALLET_REASONS[(r && r.reason) || 'network'] || 'مش قادر أدخل', 'error');
+        }
+        closeModal();
+        toast('أهلاً ' + r.name + ' — رصيدك ' + fmtMoney(r.balance), 'success');
+        render();
+      });
+    }
+  });
+};
+
+HANDLERS['wallet-logout'] = function () {
+  confirmDialog({
+    title: 'تطلع من الحساب؟',
+    message: 'هيتشال الاسم والرقم السري من الجهاز ده. حسابك وفلوسك هيفضلوا على السيرفر، وترجع تدخل بنفس الاسم والرقم.',
+    confirmText: 'اطلع'
+  }).then(function (ok) {
+    if (!ok) return;
+    walletAccountWrite(null);
+    render();
+    toast('طلعنا من الحساب', 'info');
+  });
+};
+
+HANDLERS['wallet-sync'] = async function () {
+  await walletSync({ render: true });
+  toast(walletOn() ? 'اتحدّث الرصيد' : 'الحساب مش مفتوح', 'info');
+};
+
+HANDLERS['wallet-save-limits'] = function () {
+  const minEl = $('#wa-min');
+  const maxEl = $('#wa-max');
+  let min = Math.round(Number(minEl && minEl.value) * 100);
+  let max = Math.round(Number(maxEl && maxEl.value) * 100);
+  if (!(min >= WALLET_MIN_CENTS)) min = WALLET_MIN_CENTS;
+  if (!(max >= min)) return toast('أكبر مبلغ لازم يكون أكبر من الأقل', 'error');
+  if (max > WALLET_MAX_CENTS) max = WALLET_MAX_CENTS;
+  commit('wallet-limits', function () {
+    state.settings.transferMin = min;
+    state.settings.transferMax = max;
+  });
+  toast('حدود التحويل اتظبطت', 'success');
+  render();
+};
+
+HANDLERS['wallet-transfer'] = function () {
+  if (!walletOn()) { toast('احجز اسمك الأول من الإعدادات', 'info'); return; }
+  const lim = walletLimits();
+  openModal({
+    title: 'تحويل فلوس',
+    body: '<form id="wtForm" novalidate>' +
+      '<div class="field"><label for="wt-to">اسم اللي هتحوّل له</label>' +
+        '<input class="input" id="wt-to" maxlength="24" placeholder="اسمه زي ما هو في إنجاز" autocomplete="off">' +
+        '<span class="tiny muted" id="wt-to-hint"></span></div>' +
+      '<div class="field"><label for="wt-amt">المبلغ (' + APP.currency + ')</label>' +
+        '<input class="input" id="wt-amt" type="number" inputmode="decimal" step="1" min="' + Math.round(lim.min / 100) + '" placeholder="' + Math.round(lim.min / 100) + '">' +
+        '<span class="tiny muted">من ' + esc(fmtMoney(lim.min)) + ' لـ ' + esc(fmtMoney(lim.max)) + ' · رصيدك ' + esc(fmtMoney(state.wallet.balance)) + '</span></div>' +
+      '<div class="field"><label for="wt-note">ملاحظة (اختياري)</label>' +
+        '<input class="input" id="wt-note" maxlength="60" placeholder="مثال: حق الكتب"></div>' +
+    '</form>',
+    footer: '<button class="btn btn-ghost" data-close-modal>إلغاء</button><button class="btn btn-primary" id="wtNext">التالي</button>',
+    onMount: function (root, foot) {
+      const toEl = $('#wt-to', root);
+      const amtEl = $('#wt-amt', root);
+      const noteEl = $('#wt-note', root);
+      const hint = $('#wt-to-hint', root);
+      if (toEl) {
+        toEl.addEventListener('input', function () {
+          if (walletHintTimer) clearTimeout(walletHintTimer);
+          walletHintTimer = setTimeout(function () { walletNameHint(toEl, hint, 'transfer'); }, 550);
+        });
+      }
+      $('#wtNext', foot).addEventListener('click', async function () {
+        const to = toEl ? toEl.value.trim() : '';
+        const amount = Math.round(Number(amtEl && amtEl.value) * 100);
+        const note = noteEl ? noteEl.value.trim() : '';
+        if (to.length < 2) return toast('اكتب اسم اللي هتحوّل له', 'error');
+        if (!(amount > 0)) return toast('اكتب المبلغ', 'error');
+        if (amount < lim.min) return toast(WALLET_REASONS.below_min, 'error');
+        if (amount > lim.max) return toast(WALLET_REASONS.above_max, 'error');
+        if (amount > state.wallet.balance) return toast(WALLET_REASONS.insufficient, 'error');
+        if (walletKey(to) === walletKey(walletAccount.name)) return toast(WALLET_REASONS.self, 'error');
+        const ok = await confirmDialog({
+          title: 'تأكيد التحويل',
+          message: 'هتحوّل ' + fmtMoney(amount) + ' لـ «' + to + '».',
+          note: 'الفلوس بتخرج من رصيدك على طول. رصيدك بعد التحويل: ' + fmtMoney(Math.max(0, state.wallet.balance - amount)) + '.',
+          confirmText: 'أيوة، حوّل'
+        });
+        if (!ok) return;
+        const btn = this;
+        if (btn) { btn.disabled = true; btn.textContent = 'بيتحوّل…'; }
+        const r = await walletSend(to, amount, note);
+        if (!r || !r.ok) {
+          if (btn) { btn.disabled = false; btn.textContent = 'التالي'; }
+          return toast(WALLET_REASONS[(r && r.reason) || 'network'] || 'التحويل ماحصلش', 'error');
+        }
+        closeModal();
+        toast('اتحوّل ' + fmtMoney(r.amount) + ' لـ ' + r.to, 'success');
+        render();
       });
     }
   });
@@ -4518,6 +4974,40 @@ function settingsScreen() {
       '<p class="tiny muted" style="margin-top:8px">الملف بيفضل على جهازك بس — مش بيترفع على أي سيرفر.</p>' +
     '</div>';
   /* الفيدباك: ظرف بسيط، والاسم جواه بيتاخد من اسمه وبيتعدل قبل الإرسال */
+  /* حساب المحفظة: الاسم المحجوز، والرصيد اللي على السيرفر، وحدود التحويل */
+  const walletLim = walletLimits();
+  const walletCard = '' +
+    '<div class="card" id="walletAccountCard">' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-wallet"/></svg> حسابك في إنجاز</h3>' +
+        '<span class="chip ' + (walletOn() ? 'green' : 'outline') + '">' + (walletOn() ? 'مفعّل' : 'مش مفعّل') + '</span></div>' +
+      (walletOn()
+        ? '<div class="sum"><span>اسمك</span><b>' + esc(walletAccount.name) + '</b></div>' +
+          '<div class="sum"><span>رصيدك على السيرفر</span><b>' + esc(fmtMoney(walletAccount.balance || 0)) + '</b></div>' +
+          '<div class="sum"><span>آخر مزامنة</span><b>' + (walletAccount.lastSync ? esc(fmtDate(new Date(walletAccount.lastSync).toISOString(), true)) : 'لسه') + '</b></div>' +
+          (walletAccount.error ? '<div class="note warn" style="margin-top:8px">' + esc(WALLET_REASONS[walletAccount.error] || 'المزامنة متأخرة') + '</div>' : '') +
+          '<div class="btn-row" style="margin-top:10px">' +
+            '<button class="btn btn-ghost btn-sm" data-act="wallet-sync">تحديث</button>' +
+            '<button class="btn btn-ghost btn-sm" data-act="wallet-logout">اطلع من الحساب</button>' +
+          '</div>' +
+          '<p class="tiny muted" style="margin-top:8px">اسمك محجوز ليك لوحدك. الفلوس اللي بتوصل لك محفوظة على السيرفر — لو مسحت التطبيق أو غيّرت موبايل، ادخل بنفس الاسم والرقم السري وهتلاقي فلوسك.</p>'
+        : '<p class="tiny muted">عشان تستقبل فلوس من حد أو تحوّل لحد، احجز اسم ليك. الاسم بيتحجز مرة واحدة ومحدش يقدر ياخده بعدك.</p>' +
+          '<div class="field" style="margin-top:8px"><label for="wa-name">اسمك في إنجاز</label>' +
+            '<input class="input" id="wa-name" maxlength="24" placeholder="مثال: حسن الصاوي" autocomplete="off">' +
+            '<span class="tiny muted" id="wa-name-hint"></span></div>' +
+          '<div class="field" style="margin-top:8px"><label for="wa-pin">رقم سري (٤ لـ ٨ أرقام)</label>' +
+            '<input class="input" id="wa-pin" type="password" inputmode="numeric" maxlength="8" placeholder="••••" autocomplete="new-password">' +
+            '<span class="tiny muted">الرقم ده بيفتح حسابك على أي جهاز — متنساهوش.</span></div>' +
+          '<button class="btn btn-primary btn-block btn-sm" style="margin-top:10px" data-act="wallet-claim">احجز اسمك</button>' +
+          '<button class="btn btn-ghost btn-block btn-sm" style="margin-top:8px" data-act="wallet-login-open">عندي حساب — ادخل</button>') +
+      '<div style="height:1px;background:rgba(106,66,34,.16);margin:14px 0"></div>' +
+      '<div class="grid-2">' +
+        '<div class="field"><label for="wa-min">أقل مبلغ (' + APP.currency + ')</label>' +
+          '<input class="input" id="wa-min" type="number" step="1" min="1" value="' + Math.round(walletLim.min / 100) + '"></div>' +
+        '<div class="field"><label for="wa-max">أكبر مبلغ (' + APP.currency + ')</label>' +
+          '<input class="input" id="wa-max" type="number" step="1" min="1" value="' + Math.round(walletLim.max / 100) + '"></div>' +
+      '</div>' +
+      '<button class="btn btn-ghost btn-block btn-sm" style="margin-top:8px" data-act="wallet-save-limits">حفظ حدود التحويل</button>' +
+    '</div>';
   const fbName = state.profile.name || '';
   const feedbackCard = '' +
     '<div class="card" id="feedbackCard">' +
@@ -4598,6 +5088,8 @@ function settingsScreen() {
         '</span>' +
       '</div>' +
     '</div>' +
+
+    walletCard +
 
     '<div class="card">' +
       '<div class="card-head"><h3><svg class="ico"><use href="#i-lock"/></svg> رسالة الافتتاح</h3></div>' +
@@ -5928,9 +6420,17 @@ async function boot() {
 
   window.addEventListener('hashchange', render);
   document.addEventListener('input', function (ev) {
-    if (!ev.target || ev.target.id !== 'fb-text') return;
-    const counter = $('#fb-count');
-    if (counter) counter.textContent = ev.target.value.length + ' من 1200 حرف';
+    const el = ev.target;
+    if (!el) return;
+    if (el.id === 'fb-text') {
+      const counter = $('#fb-count');
+      if (counter) counter.textContent = el.value.length + ' من 1200 حرف';
+      return;
+    }
+    if (el.id === 'wa-name') {
+      if (walletHintTimer) clearTimeout(walletHintTimer);
+      walletHintTimer = setTimeout(function () { walletNameHint(el, $('#wa-name-hint')); }, 650);
+    }
   });
   if (!location.hash) location.hash = '#/home';
   todayKey = dayKey();
@@ -5949,6 +6449,7 @@ async function boot() {
   wireWelcome();
   maybeWelcome();
   pushRestore();   /* الاشتراك بيتجدد لوحده لو السماح موجود، ومفيش أي طلب تاني */
+  walletBoot();       /* الحساب المحفوظ على الجهاز، ومزامنة هادية مع السيرفر */
   loadNotice();       /* آخر نص معروف من الكاش فورًا، والسيرفر بيصحّحه بعد لحظة */
   showOpenNotice();   /* رسالة الافتتاح: آخر نسخة معروفة */
 
