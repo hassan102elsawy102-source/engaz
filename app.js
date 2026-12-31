@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.19.0',
+  version: '1.20.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -35,8 +35,12 @@ const VAPID_PUBLIC_KEY = 'BLFRJtXiC4MAj8-5ewF1DMWBaHGnl3sGolYAQKe1kNTe6Za-LbIxV5
 const PUSH_LOCAL_KEY = 'engaz-push';
 const PUSH_ICON = './icons/icon-192-v3.png';
 const NOTICE_INTERVALS = [
+  { v: 30, name: 'كل نص ساعة' },
   { v: 60, name: 'كل ساعة' },
+  { v: 120, name: 'كل ساعتين' },
   { v: 180, name: 'كل ٣ ساعات' },
+  { v: 360, name: 'كل ٦ ساعات' },
+  { v: 720, name: 'كل ١٢ ساعة' },
   { v: 1440, name: 'مرة في اليوم' },
   { v: 0, name: 'مقفول' }
 ];
@@ -642,7 +646,7 @@ function blankState() {
       widgets: DEFAULT_WIDGETS.slice(),
       pomoMinutes: POMO.defaultMinutes,
       notice: DEFAULT_NOTICE,       /* كارت رسالة الافتتاح — بيتغيّر من المشرف */
-      push: { task: true, pomo: true, daily: true, notice: true, dailyHour: 20 },
+      push: { task: true, pomo: true, daily: true, notice: true, dailyHour: 20, taskHour: 9 },
       feedbackPrompted: false,      /* رسالة «اكتب فيدباك» ظهرت أول مرة في الإعدادات */
       joinNotified: false           /* اتبعت إشعار «حد جديد انضم» لصاحب التطبيق */
     },
@@ -672,8 +676,11 @@ function migrate(saved) {
   ['task', 'pomo', 'daily', 'notice'].forEach(function (k) {
     if (typeof merged.settings.push[k] !== 'boolean') merged.settings.push[k] = true;
   });
-  if (!(Number(merged.settings.push.dailyHour) >= 6 && Number(merged.settings.push.dailyHour) <= 23)) {
+  if (!(Number(merged.settings.push.dailyHour) >= 0 && Number(merged.settings.push.dailyHour) <= 23)) {
     merged.settings.push.dailyHour = 20;
+  }
+  if (!(Number(merged.settings.push.taskHour) >= 0 && Number(merged.settings.push.taskHour) <= 23)) {
+    merged.settings.push.taskHour = 9;
   }
   if (typeof merged.settings.voice !== 'boolean') merged.settings.voice = true;
   if (!merged.settings.customVoice || typeof merged.settings.customVoice !== 'object') merged.settings.customVoice = null;
@@ -2480,8 +2487,15 @@ document.addEventListener('keydown', function (ev) {
   Focus.close();
 });
 document.addEventListener('change', function (ev) {
-  if (!ev.target || ev.target.id !== 'pushHour') return;
-  HANDLERS['push-hour'](ev.target.value);
+  const el = ev.target;
+  if (!el || !el.getAttribute || !el.getAttribute('data-time')) return;
+  const id = el.getAttribute('data-time');
+  const hEl = document.getElementById(id + '-h');
+  const pEl = document.getElementById(id + '-p');
+  if (!hEl || !pEl) return;
+  let h = Number(hEl.value) % 12;
+  if (pEl.value === 'pm') h += 12;
+  HANDLERS['push-time'](id, h);
 });
 document.addEventListener('change', function (ev) {
   if (!ev.target || ev.target.id !== 'pomoRange') return;
@@ -4437,20 +4451,31 @@ function pushCard() {
       '<span class="switch ' + (isOn ? 'on' : '') + '" aria-hidden="true"><i></i></span>' +
     '</button>';
   };
-  const hours = [8, 9, 10, 12, 15, 18, 20, 21, 22];
-  const hour = Number(p.dailyHour) || 20;
+  /* ساعة زي أي ساعة على الحيط: ١ لـ ١٢، صباحًا أو مساءً */
+  const timePicker = function (id, value24, label) {
+    const h24 = Number(value24) >= 0 && Number(value24) <= 23 ? Number(value24) : 0;
+    const pm = h24 >= 12;
+    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+    const nums = [];
+    for (let i = 1; i <= 12; i++) nums.push(i);
+    return '<div class="field" style="margin-top:8px"><label for="' + id + '-h">' + label + '</label>' +
+      '<div class="row" style="gap:6px">' +
+        '<select class="select" id="' + id + '-h" data-time="' + id + '" style="flex:1">' +
+          nums.map(function (h) { return '<option value="' + h + '"' + (h === h12 ? ' selected' : '') + '>' + h + '</option>'; }).join('') +
+        '</select>' +
+        '<select class="select" id="' + id + '-p" data-time="' + id + '" style="flex:1">' +
+          '<option value="am"' + (pm ? '' : ' selected') + '>ص</option>' +
+          '<option value="pm"' + (pm ? ' selected' : '') + '>م</option>' +
+        '</select>' +
+      '</div></div>';
+  };
   return '<div class="card" id="pushCard">' +
     '<div class="card-head"><h3><svg class="ico"><use href="#i-bell"/></svg> الإشعارات</h3><span class="chip green">شغالة</span></div>' +
-    row('task', 'المهام', 'إشعار الصبح يوم ما المهمة معادها') +
+    row('task', 'المهام', 'إشعار يوم ما المهمة معادها، في الميعاد اللي تحت') +
+    (p.task === false ? '' : timePicker('task', p.taskHour, 'ميعاد تنبيه المهام')) +
     row('pomo', 'البومودورو', 'لما الجلسة تخلص والتطبيق مفتوح') +
     row('daily', 'التنبيه اليومي', 'مرة كل يوم في ميعاد تختاره') +
-    (p.daily === false ? '' :
-      '<div class="field" style="margin-top:8px"><label for="pushHour">ميعاد التنبيه اليومي</label>' +
-      '<select class="select" id="pushHour">' +
-        hours.map(function (h) {
-          return '<option value="' + h + '"' + (h === hour ? ' selected' : '') + '>الساعة ' + h + '</option>';
-        }).join('') +
-      '</select></div>') +
+    (p.daily === false ? '' : timePicker('daily', p.dailyHour, 'ميعاد التنبيه اليومي')) +
     row('notice', 'رسالة البداية', 'بتوصل بالفترة اللي محددة في المشرف') +
     '<button class="btn btn-ghost btn-block btn-sm" style="margin-top:10px" data-act="push-disable">اقفل الإشعارات على الجهاز ده</button>' +
     '</div>';
@@ -4933,16 +4958,19 @@ function buildPushJobs() {
   const now = Date.now();
   const open = state.tasks.filter(function (t) { return t.status !== 'approved'; });
   if (types.task) {
+    const taskHour = Number(state.settings.push.taskHour);
+    const th = (taskHour >= 0 && taskHour <= 23) ? taskHour : 9;
     open.forEach(function (t) {
       if (!t.due) return;
-      const at = localAt(t.due, 9);
+      const at = localAt(t.due, th);
       const ms = new Date(at).getTime();
       if (!isFinite(ms) || ms < now + 60000 || ms > now + 7 * 86400000) return;
       jobs.push({ send_at: at, title: 'مهمة النهاردة', body: String(t.title || '').slice(0, 80), tag: 'task', url: './' });
     });
   }
   if (types.daily) {
-    const hour = Math.min(23, Math.max(6, Number(state.settings.push.dailyHour) || 20));
+    const dh = Number(state.settings.push.dailyHour);
+    const hour = (dh >= 0 && dh <= 23) ? dh : 20;
     const count = open.length;
     for (let i = 0; i < 7; i++) {
       const at = localAt(dayKey(addDays(new Date(), i)), hour);
@@ -5006,12 +5034,23 @@ HANDLERS['push-toggle'] = function (type) {
   render();
 };
 
-HANDLERS['push-hour'] = function (value) {
-  const h = Number(value);
-  if (!(h >= 6 && h <= 23)) return;
-  commit('push-hour', function () { state.settings.push.dailyHour = h; });
+/** ١٢ بالليل / ٩ الصبح / ٨ بالليل — زي ما أي حد بيقرا ساعة */
+function clockLabel(h24) {
+  const h = Number(h24);
+  if (!(h >= 0 && h <= 23)) return '';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  if (h === 0) return '١٢ بالليل';
+  if (h === 12) return '١٢ الضهر';
+  return h12 + (h < 12 ? ' الصبح' : (h < 17 ? ' بعد الضهر' : ' بالليل'));
+}
+
+HANDLERS['push-time'] = function (id, h24) {
+  const h = Number(h24);
+  if (!(h >= 0 && h <= 23)) return;
+  const key = id === 'task' ? 'taskHour' : 'dailyHour';
+  commit('push-time', function () { state.settings.push[key] = h; });
   schedulePushSync();
-  toast('التنبيه اليومي الساعة ' + h, 'info');
+  toast((id === 'task' ? 'تنبيه المهام' : 'التنبيه اليومي') + ' الساعة ' + clockLabel(h), 'info');
 };
 
 HANDLERS.supervisor = function () {
