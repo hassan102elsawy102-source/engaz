@@ -2,7 +2,7 @@
    Caches the app shell so the app opens and works offline.
    Bump CACHE_VERSION whenever the shell files change. */
 
-const CACHE_VERSION = 'engaz-v1.18.0';
+const CACHE_VERSION = 'engaz-v1.19.0';
 const SHELL = [
   './',
   './index.html',
@@ -109,4 +109,41 @@ self.addEventListener('fetch', (event) => {
 
 self.addEventListener('message', (event) => {
   if (event.data === 'skip-waiting') self.skipWaiting();
+});
+
+/* ------------------------------- إشعارات ------------------------------- */
+/* الإشعار بيوصل من الدالة اللي على السيرفر، والـ SW بيعرضه حتى لو التطبيق مقفول. */
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch (e) { data = {}; }
+  const title = data.title || 'إنجاز';
+  const body = data.body || '';
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body: body,
+      icon: './icons/icon-192-v3.png',
+      badge: './icons/icon-192-v3.png',
+      dir: 'rtl',
+      lang: 'ar',
+      tag: data.tag || 'engaz',
+      renotify: false,
+      data: { url: data.url || './' }
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = (event.notification.data && event.notification.data.url) || './';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      for (const client of list) {
+        if ('focus' in client) {
+          try { client.navigate(target); } catch (e) {}
+          return client.focus();
+        }
+      }
+      return self.clients.openWindow(target);
+    })
+  );
 });

@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.18.0',
+  version: '1.19.0',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -29,6 +29,17 @@ const SUPERVISOR_HASH = 'bf3533061a190fca9652e19fc0ebbbf35585c6b6fbbaa8a1c44e230
    وصلته تحت المفتاح ده عشان الكارت يظهر حتى لو الشبكة وقعت. */
 const NOTICE_CACHE_KEY = 'engaz-notice';
 const NOTICE_TIMEOUT_MS = 6000;
+
+/* إشعارات الويب: المفتاح العام بس هو اللي في الكود، والخاص محفوظ على السيرفر. */
+const VAPID_PUBLIC_KEY = 'BLFRJtXiC4MAj8-5ewF1DMWBaHGnl3sGolYAQKe1kNTe6Za-LbIxV5KuhfE_l9R0RjaxxGae3MqaHZJLO3iLT4c';
+const PUSH_LOCAL_KEY = 'engaz-push';
+const PUSH_ICON = './icons/icon-192-v3.png';
+const NOTICE_INTERVALS = [
+  { v: 60, name: 'كل ساعة' },
+  { v: 180, name: 'كل ٣ ساعات' },
+  { v: 1440, name: 'مرة في اليوم' },
+  { v: 0, name: 'مقفول' }
+];
 
 /* الفيدباك بيروح على الإيميل ده من تطبيق الإيميل اللي على جهاز المستخدم —
    مفيش سيرفر بيستقبل حاجة، ومفيش بيانات بتطلع من الجهاز غير لما هو يبعت. */
@@ -631,6 +642,7 @@ function blankState() {
       widgets: DEFAULT_WIDGETS.slice(),
       pomoMinutes: POMO.defaultMinutes,
       notice: DEFAULT_NOTICE,       /* كارت رسالة الافتتاح — بيتغيّر من المشرف */
+      push: { task: true, pomo: true, daily: true, notice: true, dailyHour: 20 },
       feedbackPrompted: false,      /* رسالة «اكتب فيدباك» ظهرت أول مرة في الإعدادات */
       joinNotified: false           /* اتبعت إشعار «حد جديد انضم» لصاحب التطبيق */
     },
@@ -656,6 +668,13 @@ function migrate(saved) {
   merged.settings = Object.assign(base.settings, saved.settings || {});
   if (!Array.isArray(merged.settings.widgets)) merged.settings.widgets = DEFAULT_WIDGETS.slice();
   if (typeof merged.settings.sound !== 'boolean') merged.settings.sound = true;
+  if (!merged.settings.push || typeof merged.settings.push !== 'object') merged.settings.push = {};
+  ['task', 'pomo', 'daily', 'notice'].forEach(function (k) {
+    if (typeof merged.settings.push[k] !== 'boolean') merged.settings.push[k] = true;
+  });
+  if (!(Number(merged.settings.push.dailyHour) >= 6 && Number(merged.settings.push.dailyHour) <= 23)) {
+    merged.settings.push.dailyHour = 20;
+  }
   if (typeof merged.settings.voice !== 'boolean') merged.settings.voice = true;
   if (!merged.settings.customVoice || typeof merged.settings.customVoice !== 'object') merged.settings.customVoice = null;
   /* the bundled clips are gone: an old state's voiceSource and lastVoiceId are
@@ -737,6 +756,7 @@ function persist() {
     console.error('[Engaz] save failed', err);
     toast('مش قادر أحفظ البيانات. جرّب تقفل التطبيق وتفتحه تاني.', 'error');
   });
+  schedulePushSync();   /* يحدّث مواعيد الإشعارات بعد أي تغيير، بتأخير صغير */
   return saveChain;
 }
 
@@ -2460,6 +2480,10 @@ document.addEventListener('keydown', function (ev) {
   Focus.close();
 });
 document.addEventListener('change', function (ev) {
+  if (!ev.target || ev.target.id !== 'pushHour') return;
+  HANDLERS['push-hour'](ev.target.value);
+});
+document.addEventListener('change', function (ev) {
   if (!ev.target || ev.target.id !== 'pomoRange') return;
   const next = clamp(Math.round(Number(ev.target.value)), POMO.minMinutes, POMO.maxMinutes);
   try {
@@ -2901,6 +2925,7 @@ function pomoFinish() {
     notify('reward', 'خلصت جلسة بومودورو 🍅',
       minutes + ' دقيقة تركيز = ' + fmtMoney(reward) + ' اتحطوا في رصيدك.');
   });
+  pushLocalNotify('خلصت جلسة بومودورو 🍅', minutes + ' دقيقة = ' + fmtMoney(reward) + ' في رصيدك.', 'pomo');
   if (paid) {
     Sound.play('pomo');
     toast('خلصت ' + minutes + ' دقيقة تركيز! +' + fmtMoney(paid) + ' في الرصيد', 'success');
@@ -4387,6 +4412,50 @@ function moreScreen() {
 
 /* ------------------------------- settings ------------------------------- */
 
+/* كارت الإشعارات في الإعدادات: السماح مرة واحدة، وبعدها مفاتيح لكل نوع */
+function pushCard() {
+  if (!pushSupported()) {
+    return '<div class="card"><div class="card-head"><h3><svg class="ico"><use href="#i-bell"/></svg> الإشعارات</h3></div>' +
+      '<p class="tiny muted">المتصفح ده مش بيدعم الإشعارات. على الأندرويد افتح إنجاز من كروم، وعلى الأيفون لازم تضيف التطبيق للشاشة الرئيسية الأول.</p></div>';
+  }
+  const local = pushLocal();
+  const on = Notification.permission === 'granted' && !!local && !!local.endpoint;
+  const p = state.settings.push || {};
+  if (!on) {
+    return '<div class="card" id="pushCard">' +
+      '<div class="card-head"><h3><svg class="ico"><use href="#i-bell"/></svg> الإشعارات</h3></div>' +
+      '<p class="tiny muted">إنجاز يبعتلك إشعار على الموبايل حتى لو التطبيق مقفول: مهمة معادها جه، تنبيه يومي، ورسالة البداية. محتاج تسمح بالإشعارات مرة واحدة بس.</p>' +
+      '<button class="btn btn-primary btn-block btn-sm" style="margin-top:8px" data-act="push-enable">' +
+        '<svg class="ico"><use href="#i-bell"/></svg> فعّل الإشعارات</button>' +
+      '</div>';
+  }
+  const row = function (key, title, sub) {
+    const isOn = p[key] !== false;
+    return '<button class="switch-row" data-act="push-toggle" data-id="' + key + '" style="margin-top:8px">' +
+      '<span class="mi-ico"><svg class="ico"><use href="#i-' + (isOn ? 'check' : 'x') + '"/></svg></span>' +
+      '<span class="switch-txt"><b>' + title + '</b><span>' + sub + '</span></span>' +
+      '<span class="switch ' + (isOn ? 'on' : '') + '" aria-hidden="true"><i></i></span>' +
+    '</button>';
+  };
+  const hours = [8, 9, 10, 12, 15, 18, 20, 21, 22];
+  const hour = Number(p.dailyHour) || 20;
+  return '<div class="card" id="pushCard">' +
+    '<div class="card-head"><h3><svg class="ico"><use href="#i-bell"/></svg> الإشعارات</h3><span class="chip green">شغالة</span></div>' +
+    row('task', 'المهام', 'إشعار الصبح يوم ما المهمة معادها') +
+    row('pomo', 'البومودورو', 'لما الجلسة تخلص والتطبيق مفتوح') +
+    row('daily', 'التنبيه اليومي', 'مرة كل يوم في ميعاد تختاره') +
+    (p.daily === false ? '' :
+      '<div class="field" style="margin-top:8px"><label for="pushHour">ميعاد التنبيه اليومي</label>' +
+      '<select class="select" id="pushHour">' +
+        hours.map(function (h) {
+          return '<option value="' + h + '"' + (h === hour ? ' selected' : '') + '>الساعة ' + h + '</option>';
+        }).join('') +
+      '</select></div>') +
+    row('notice', 'رسالة البداية', 'بتوصل بالفترة اللي محددة في المشرف') +
+    '<button class="btn btn-ghost btn-block btn-sm" style="margin-top:10px" data-act="push-disable">اقفل الإشعارات على الجهاز ده</button>' +
+    '</div>';
+}
+
 function settingsScreen() {
   const standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
   const voiceOn = state.settings.voice !== false;
@@ -4451,6 +4520,7 @@ function settingsScreen() {
     '<div><h1 style="font-size:19px;font-weight:800">الإعدادات</h1>' +
       '<p class="tiny muted">كل حاجة بتتحفظ محليًا على جهازك.</p></div>' +
     feedbackPrompt +
+    pushCard +
 
     '<div class="card">' +
       '<div class="card-head"><h3><svg class="ico"><use href="#i-spark"/></svg> الملف الشخصي</h3></div>' +
@@ -4632,7 +4702,7 @@ function fetchNotice() {
     const finish = function (v) { if (!settled) { settled = true; resolve(v); } };
     const timer = setTimeout(function () { finish(null); }, NOTICE_TIMEOUT_MS);
     try {
-      fetch(JOINS_API + '/rest/v1/notice?id=eq.1&select=body,edited,updated_at', {
+      fetch(JOINS_API + '/rest/v1/notice?id=eq.1&select=body,edited,notice_every,updated_at', {
         headers: { 'apikey': JOINS_KEY, 'Authorization': 'Bearer ' + JOINS_KEY },
         cache: 'no-store'
       }).then(function (r) {
@@ -4641,7 +4711,7 @@ function fetchNotice() {
         return r.json().then(function (rows) {
           const row = Array.isArray(rows) ? rows[0] : rows;
           if (!row || typeof row.body !== 'string') return finish(null);
-          finish({ body: row.body, edited: !!row.edited, updated_at: row.updated_at || null });
+          finish({ body: row.body, edited: !!row.edited, every: Number(row.notice_every) || 0, updated_at: row.updated_at || null });
         }).catch(function () { finish(null); });
       }).catch(function () { clearTimeout(timer); finish(null); });
     } catch (e) { clearTimeout(timer); finish(null); }
@@ -4698,7 +4768,7 @@ function hideOpenNotice() {
 }
 
 /* الحفظ على السيرفر. النتيجة { ok } أو { ok:false, reason } */
-function publishNotice(text) {
+function publishNotice(text, every) {
   return new Promise(function (resolve) {
     let settled = false;
     const finish = function (v) { if (!settled) { settled = true; resolve(v); } };
@@ -4711,18 +4781,238 @@ function publishNotice(text) {
           'Authorization': 'Bearer ' + JOINS_KEY,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ p_body: String(text || ''), p_pass: String(supervisorPass || '') })
+        body: JSON.stringify({
+          p_body: String(text || ''),
+          p_pass: String(supervisorPass || ''),
+          p_every: (every == null || every === '') ? null : Number(every)
+        })
       }).then(function (r) {
         clearTimeout(timer);
         if (!r || !r.ok) return finish({ ok: false, reason: 'http-' + (r ? r.status : '0') });
         return r.json().then(function (b) {
           if (!b || !b.ok) return finish({ ok: false, reason: (b && b.reason) || 'refused' });
-          finish({ ok: true, body: typeof b.body === 'string' ? b.body : text, updated_at: b.updated_at || null });
+          finish({ ok: true, body: typeof b.body === 'string' ? b.body : text, every: Number(b.every) || 0,
+                   pushed: !!b.pushed, updated_at: b.updated_at || null });
         }).catch(function () { finish({ ok: false, reason: 'bad-response' }); });
       }).catch(function () { clearTimeout(timer); finish({ ok: false, reason: 'network' }); });
     } catch (e) { clearTimeout(timer); finish({ ok: false, reason: 'network' }); }
   });
 }
+
+/* ----------------------------- إشعارات الويب ------------------------------ */
+/*
+   الاشتراك بيتسجل في Supabase، ودالة على السيرفر بتبعت الطلبات المستحقة كل دقيقة:
+   مهمة معادها جه، تنبيه يومي، ورسالة الافتتاح المتكررة. البومودورو إشعار محلي
+   لأن الجلسة أصلاً شغالة والتطبيق مفتوح. كل نوع ليه مفتاح، واللي مقفول مش
+   بيتبعت له. الاشتراك بيتجدد لوحده كل مرة يفتح التطبيق، فالسماح مرة واحدة بس.
+*/
+function pushTypes() {
+  const p = (state && state.settings && state.settings.push) || {};
+  return { task: p.task !== false, pomo: p.pomo !== false, daily: p.daily !== false, notice: p.notice !== false };
+}
+
+function pushAnyOn() {
+  const t = pushTypes();
+  return t.task || t.pomo || t.daily || t.notice;
+}
+
+function pushSupported() {
+  return ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window);
+}
+
+function pushLocal() {
+  try { return JSON.parse(localStorage.getItem(PUSH_LOCAL_KEY) || 'null'); } catch (e) { return null; }
+}
+
+function savePushLocal(v) {
+  try { localStorage.setItem(PUSH_LOCAL_KEY, JSON.stringify(v)); } catch (e) {}
+}
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function suRpc(name, body) {
+  return fetch(JOINS_API + '/rest/v1/rpc/' + name, {
+    method: 'POST',
+    headers: { 'apikey': JOINS_KEY, 'Authorization': 'Bearer ' + JOINS_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {})
+  }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+}
+
+/** مرة واحدة في العمر: السماح + الاشتراك + التسجيل على السيرفر */
+async function pushEnable() {
+  if (!pushSupported()) return { ok: false, reason: 'unsupported' };
+  let perm = Notification.permission;
+  if (perm === 'default') {
+    try { perm = await Notification.requestPermission(); } catch (e) { perm = 'denied'; }
+  }
+  if (perm !== 'granted') return { ok: false, reason: perm };
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) {
+    sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+    });
+  }
+  const j = sub.toJSON();
+  let token = (pushLocal() || {}).token;
+  if (!token) token = 'tok-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const res = await suRpc('register_push', { p_sub: {
+    endpoint: j.endpoint,
+    p256dh: j.keys.p256dh,
+    auth: j.keys.auth,
+    token: token,
+    tz_offset: -new Date().getTimezoneOffset(),
+    types: pushTypes()
+  } });
+  savePushLocal({ endpoint: j.endpoint, token: token });
+  await pushSyncJobs();
+  return { ok: !!(res && res.ok) };
+}
+
+async function pushDisable() {
+  const local = pushLocal();
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (local) await suRpc('unregister_push', { p_endpoint: local.endpoint, p_token: local.token });
+    if (sub) await sub.unsubscribe();
+  } catch (e) {}
+  savePushLocal(null);
+}
+
+/** كل فتحة: نتأكد إن الاشتراك لسه مسجل، والطلبات محدثة */
+async function pushRestore() {
+  if (!pushSupported()) return;
+  if (Notification.permission !== 'granted') return;
+  const local = pushLocal();
+  if (!local || !local.endpoint || !local.token) return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (!sub) { await pushEnable(); return; }
+    await suRpc('register_push', { p_sub: {
+      endpoint: local.endpoint, p256dh: sub.toJSON().keys.p256dh, auth: sub.toJSON().keys.auth,
+      token: local.token, tz_offset: -new Date().getTimezoneOffset(), types: pushTypes()
+    } });
+    await pushSyncJobs();
+  } catch (e) {}
+}
+
+let pushSyncTimer = null;
+function schedulePushSync() {
+  if (pushSyncTimer) clearTimeout(pushSyncTimer);
+  pushSyncTimer = setTimeout(function () { pushSyncJobs(); }, 6000);
+}
+
+async function pushSyncJobs() {
+  if (!pushSupported() || Notification.permission !== 'granted') return;
+  const local = pushLocal();
+  if (!local || !local.endpoint || !local.token) return;
+  const jobs = pushAnyOn() ? buildPushJobs() : [];
+  await suRpc('sync_push_jobs', { p_endpoint: local.endpoint, p_token: local.token, p_types: pushTypes(), p_jobs: jobs });
+}
+
+function localAt(dayKeyStr, hour) {
+  const d = new Date(dayKeyStr + 'T00:00:00');
+  d.setHours(hour, 0, 0, 0);
+  return d.toISOString();
+}
+
+/** اللي هيتنبعت في الأيام الجاية: مهام ليها معاد + تنبيه يومي */
+function buildPushJobs() {
+  const jobs = [];
+  const types = pushTypes();
+  const now = Date.now();
+  const open = state.tasks.filter(function (t) { return t.status !== 'approved'; });
+  if (types.task) {
+    open.forEach(function (t) {
+      if (!t.due) return;
+      const at = localAt(t.due, 9);
+      const ms = new Date(at).getTime();
+      if (!isFinite(ms) || ms < now + 60000 || ms > now + 7 * 86400000) return;
+      jobs.push({ send_at: at, title: 'مهمة النهاردة', body: String(t.title || '').slice(0, 80), tag: 'task', url: './' });
+    });
+  }
+  if (types.daily) {
+    const hour = Math.min(23, Math.max(6, Number(state.settings.push.dailyHour) || 20));
+    const count = open.length;
+    for (let i = 0; i < 7; i++) {
+      const at = localAt(dayKey(addDays(new Date(), i)), hour);
+      if (new Date(at).getTime() < now + 60000) continue;
+      jobs.push({
+        send_at: at, tag: 'daily', url: './', title: 'إنجاز',
+        body: count
+          ? 'لسه عندك ' + count + ' مهمة مفتوحة — خلّص واحدة قبل ما اليوم يخلص.'
+          : 'يوم جديد — ابدأ بمهمة واحدة صغيرة.'
+      });
+    }
+  }
+  jobs.sort(function (a, b) { return a.send_at.localeCompare(b.send_at); });
+  return jobs.slice(0, 60);
+}
+
+/** إشعار محلي: البومودورو شغال والتطبيق مفتوح، فمش محتاج سيرفر */
+function pushLocalNotify(title, body, tag) {
+  try {
+    if (!pushSupported() || Notification.permission !== 'granted') return;
+    if (pushTypes().pomo !== true) return;
+    navigator.serviceWorker.ready.then(function (reg) {
+      reg.showNotification(title, {
+        body: body, icon: PUSH_ICON, badge: PUSH_ICON, dir: 'rtl', lang: 'ar',
+        tag: tag || 'pomo', data: { url: './' }
+      });
+    }).catch(function () {});
+  } catch (e) {}
+}
+
+HANDLERS['push-enable'] = function () {
+  pushEnable().then(function (res) {
+    if (res.ok) {
+      commit('push-on', function () {});
+      toast('الإشعارات شغالة', 'success');
+    } else if (res.reason === 'denied') {
+      toast('المتصفح رافض الإشعارات. تسمح بها من إعدادات الموقع.', 'error');
+    } else if (res.reason === 'unsupported') {
+      toast('المتصفح ده مش بيدعم الإشعارات.', 'error');
+    } else {
+      toast('مش قادر أسجل الإشعارات دلوقتي. جرّب تاني.', 'error');
+    }
+    render();
+  }).catch(function () {
+    toast('مش قادر أسجل الإشعارات دلوقتي.', 'error');
+    render();
+  });
+};
+
+HANDLERS['push-disable'] = function () {
+  pushDisable().then(function () {
+    toast('الإشعارات اتقفلت', 'info');
+    render();
+  }).catch(function () { render(); });
+};
+
+HANDLERS['push-toggle'] = function (type) {
+  if (!pushTypes().hasOwnProperty(type)) return;
+  commit('push-toggle', function () { state.settings.push[type] = !state.settings.push[type]; });
+  schedulePushSync();
+  render();
+};
+
+HANDLERS['push-hour'] = function (value) {
+  const h = Number(value);
+  if (!(h >= 6 && h <= 23)) return;
+  commit('push-hour', function () { state.settings.push.dailyHour = h; });
+  schedulePushSync();
+  toast('التنبيه اليومي الساعة ' + h, 'info');
+};
 
 HANDLERS.supervisor = function () {
   openModal({
@@ -4765,13 +5055,21 @@ function noticeEditor() {
   const onServer = noticeText();
   const localDiffers = !!local && local !== onServer;
   const draftText = localDiffers ? local : onServer;
+  const curEvery = (serverNotice && typeof serverNotice.every === 'number') ? serverNotice.every : 60;
   openModal({
     title: 'رسالة الافتتاح',
     body: '<p class="sm dim" style="line-height:1.8;margin-bottom:12px">الكلام ده بيظهر في كارت صغير كل ما يفتح أي حد إنجاز، وبيتحفظ على السيرفر عشان كل الناس تشوفه أول ما تفتح.</p>' +
       (localDiffers ? '<p class="tiny" style="line-height:1.8;margin-bottom:12px">فيه نسخة قديمة على الجهاز ده مش زي اللي على السيرفر. لو حفظت، النسخة اللي تحت دي هي اللي هتظهر للناس كلهم.</p>' : '') +
       '<div class="field"><label for="noticeDraft">نص الرسالة</label>' +
         '<textarea class="textarea" id="noticeDraft" rows="5" maxlength="400">' + esc(draftText) + '</textarea>' +
-        '<span class="tiny muted">لو مسحت الكلام كله، الكارت مش هيظهر خالص.</span></div>',
+        '<span class="tiny muted">لو مسحت الكلام كله، الكارت مش هيظهر خالص.</span></div>' +
+      '<div class="field" style="margin-top:10px"><label for="noticeEvery">إشعار الرسالة</label>' +
+        '<select class="select" id="noticeEvery">' +
+          NOTICE_INTERVALS.map(function (o) {
+            return '<option value="' + o.v + '"' + (curEvery === o.v ? ' selected' : '') + '>' + o.name + '</option>';
+          }).join('') +
+        '</select>' +
+        '<span class="tiny muted">رسالة البداية بتوصل إشعار للناس المشتركة بالفترة دي، وبتتوقف لو قفلتها.</span></div>',
     footer: '<button class="btn btn-ghost" data-close-modal>إلغاء</button>' +
       '<button class="btn btn-primary" id="noticeSave">حفظ ونشر</button>',
     onMount: function () {
@@ -4782,18 +5080,22 @@ function noticeEditor() {
       save.addEventListener('click', function () {
         if (save.disabled) return;
         const next = String(draft ? draft.value : '').replace(/\s+$/, '').slice(0, 400);
+        const everyEl = $('#noticeEvery');
+        const every = everyEl ? Number(everyEl.value) : null;
         const label = save.textContent;
         save.disabled = true;
         save.textContent = 'بنحفظ…';
-        publishNotice(next).then(function (res) {
+        publishNotice(next, every).then(function (res) {
           save.disabled = false;
           save.textContent = label;
           if (res && res.ok) {
-            serverNotice = { body: res.body, edited: true, updated_at: res.updated_at || new Date().toISOString() };
+            serverNotice = { body: res.body, edited: true, every: res.every, updated_at: res.updated_at || new Date().toISOString() };
             writeNoticeCache(serverNotice.body, serverNotice.updated_at, true);
             commit('notice', function () { state.settings.notice = serverNotice.body; });
             closeModal();
-            toast('اتحفظت الرسالة، وهتظهر لكل اللي بيفتحوا إنجاز', 'success');
+            toast(res.pushed
+              ? 'اتحفظت واتبعتت إشعار للناس المشتركة'
+              : 'اتحفظت — مفيش إشعار جديد لأن النص مااتغيرش', 'success');
             noticeDismissedThisRun = false;
             showOpenNotice();   /* يشوفها على طول كمعاينة */
             return;
@@ -5607,6 +5909,7 @@ async function boot() {
 
   wireWelcome();
   maybeWelcome();
+  pushRestore();   /* الاشتراك بيتجدد لوحده لو السماح موجود، ومفيش أي طلب تاني */
   loadNotice();       /* آخر نص معروف من الكاش فورًا، والسيرفر بيصحّحه بعد لحظة */
   showOpenNotice();   /* رسالة الافتتاح: آخر نسخة معروفة */
 
