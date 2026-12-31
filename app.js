@@ -11,7 +11,7 @@
 const APP = {
   name: 'إنجاز',
   nameEn: 'Engaz',
-  version: '1.21.0',
+  version: '1.21.1',
   currency: 'ج.م',
   dbName: 'engaz-db',
   dbStore: 'kv',
@@ -3689,6 +3689,13 @@ function walletAccountWrite(v) {
 
 function walletOn() { return !!(walletAccount && walletAccount.name && walletAccount.pin); }
 
+/** اللي ينفع يتبعت فعلاً: أقل الرقمين — ما نطلبش من السيرفر فلوس هو مش عارفها */
+function walletSpendable() {
+  const local = Math.max(0, Number(state.wallet.balance) || 0);
+  const srv = (walletAccount && typeof walletAccount.balance === 'number') ? walletAccount.balance : local;
+  return Math.min(local, Math.max(0, srv));
+}
+
 /** نفس توحيد الاسم اللي على السيرفر — للمقارنة السريعة على الجهاز بس */
 function walletKey(s) {
   return String(s == null ? '' : s)
@@ -3744,8 +3751,12 @@ async function walletPushDeltas() {
   return r || { ok: false, reason: 'network' };
 }
 
-/** يطبّق رصيد السيرفر على السجل المحلي — والإضافة بس هي اللي بتتقبل لو فيه تأخير */
-function walletApplyServer(balance, transfers, allowDecrease) {
+/** يطبّق رصيد السيرفر على السجل المحلي.
+    الزيادة بتتاخد على طول (فلوس وصلت من حد). النقص ما بيحصلش لوحده أبدًا:
+    بيتعرض كفرق، وصاحبه هو اللي بيقرر ينزّل رصيده لرصيد السيرفر — عشان
+    مفيش قرش يختفي من غير تحويل حقيقي اتعمل. */
+function walletApplyServer(balance, transfers, opts) {
+  opts = opts || {};
   if (typeof balance !== 'number' || !walletOn()) return false;
   let changed = false;
   try {
@@ -3761,12 +3772,17 @@ function walletApplyServer(balance, transfers, allowDecrease) {
           refType: 'transfer', refId: refId, server: true });
         changed = true;
       });
-      let diff = balance - state.wallet.balance;
-      if (diff !== 0 && (allowDecrease || diff > 0)) {
-        if (state.wallet.balance + diff < 0) diff = -state.wallet.balance;
-        if (diff !== 0) {
-          postLedger({ type: diff > 0 ? 'transfer_in' : 'transfer_out', amount: diff,
-            description: 'مزامنة مع السيرفر', refType: 'sync', server: true });
+      const diff = balance - state.wallet.balance;
+      if (diff > 0) {
+        postLedger({ type: 'transfer_in', amount: diff,
+          description: 'مزامنة مع السيرفر', refType: 'sync', server: true });
+        changed = true;
+      } else if (diff < 0 && opts.adopt === true) {
+        let d = diff;
+        if (state.wallet.balance + d < 0) d = -state.wallet.balance;
+        if (d !== 0) {
+          postLedger({ type: 'transfer_out', amount: d,
+            description: 'اعتماد رصيد السيرفر', refType: 'sync', server: true });
           changed = true;
         }
       }
@@ -3801,8 +3817,10 @@ async function walletSync(opts) {
     walletAccount.lastSync = Date.now();
     walletAccount.error = (push && push.ok === false) ? (push.reason || null) : null;
     walletAccountWrite(walletAccount);
-    const allowDecrease = !(push && push.ok === false);
-    const changed = walletApplyServer(st.balance, st.transfers, allowDecrease);
+    const changed = walletApplyServer(st.balance, st.transfers, { adopt: !!(opts && opts.adopt) });
+    /* الفرق اللي بيفضل بعد المزامنة: موجب = جهازك أعلى من السيرفر */
+    walletAccount.gap = Math.round(state.wallet.balance - st.balance);
+    walletAccountWrite(walletAccount);
     if (changed || (opts && opts.render)) render();
   } catch (err) {
     console.warn('[Engaz] wallet sync failed', err);
@@ -3817,11 +3835,27 @@ function scheduleWalletSync() {
   walletSyncTimer = setTimeout(function () { walletSync(); }, 8000);
 }
 
+let walletAutoTimer = null;
+
+/** الفلوس اللي بتوصل لازم تبان لوحدها: مزامنة عند الرجوع للتطبيق، وعند رجوع النت، وكل دقيقة وهو مفتوح */
+function walletAutoSync() {
+  if (walletAutoTimer) clearInterval(walletAutoTimer);
+  walletAutoTimer = setInterval(function () {
+    if (document.visibilityState === 'visible' && walletOn()) walletSync();
+  }, 60000);
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && walletOn()) walletSync();
+  });
+  window.addEventListener('focus', function () { if (walletOn()) walletSync(); });
+  window.addEventListener('online', function () { if (walletOn()) walletSync(); });
+}
+
 function walletBoot() {
   const saved = walletAccountRead();
   if (!saved) return;
   walletAccount = saved;
   walletSync({ render: false });
+  walletAutoSync();
 }
 
 function walletMaxLedgerNum() {
@@ -3853,7 +3887,7 @@ async function walletSend(toName, amount, note) {
   const lim = walletLimits();
   if (!(amount >= lim.min)) return { ok: false, reason: 'below_min' };
   if (amount > lim.max) return { ok: false, reason: 'above_max' };
-  if (amount > state.wallet.balance) return { ok: false, reason: 'insufficient' };
+  if (amount > walletSpendable()) return { ok: false, reason: 'insufficient' };
   if (walletKey(toName) === walletKey(walletAccount.name)) return { ok: false, reason: 'self' };
   const r = await suRpc('wallet_transfer', {
     p_name: walletAccount.name, p_pin: walletAccount.pin,
@@ -3936,6 +3970,10 @@ function walletTransferCard() {
     '<p class="tiny muted" style="margin-top:8px">الفلوس بتخرج منك وتوصل له في نفس اللحظة على السيرفر. الحد من ' +
       esc(fmtMoney(lim.min)) + ' لـ ' + esc(fmtMoney(lim.max)) + ' — بتغيّرهم من الإعدادات.</p>' +
     (walletAccount.error ? '<div class="note warn" style="margin-top:8px">' + esc(WALLET_REASONS[walletAccount.error] || 'المزامنة متأخرة') + '</div>' : '') +
+    (walletAccount.gap
+      ? '<div class="note warn" style="margin-top:8px">رصيد جهازك ' + esc(fmtMoney(state.wallet.balance)) +
+        ' والسيرفر ' + esc(fmtMoney(walletAccount.balance || 0)) + '. التحويل بيمشي على رصيد السيرفر — اضغط تحديث، أو اعتمد رصيد السيرفر من الإعدادات.</div>'
+      : '') +
     (transfers.length
       ? '<div class="between" style="margin-top:12px"><b class="sm">سجل التحويلات</b>' +
         '<span class="tiny muted">' + transfers.length + ' حركة</span></div>' + walletTransferRows(transfers, walletAccount.name, 6)
@@ -4082,6 +4120,20 @@ HANDLERS['wallet-logout'] = function () {
   });
 };
 
+HANDLERS['wallet-adopt-server'] = async function () {
+  if (!walletOn()) return;
+  const ok = await confirmDialog({
+    title: 'تنزّل رصيدك لرصيد السيرفر؟',
+    message: 'رصيد جهازك أعلى من رصيد السيرفر. لو اعتمدت رصيد السيرفر، الفرق هيتشال من جهازك.',
+    note: 'رصيد السيرفر: ' + fmtMoney(walletAccount.balance || 0) + ' · رصيد جهازك: ' + fmtMoney(state.wallet.balance),
+    confirmText: 'اعتمد رصيد السيرفر'
+  });
+  if (!ok) return;
+  await walletSync({ render: true, adopt: true });
+  toast('رصيدك بقى زي السيرفر', 'info');
+  render();
+};
+
 HANDLERS['wallet-sync'] = async function () {
   await walletSync({ render: true });
   toast(walletOn() ? 'اتحدّث الرصيد' : 'الحساب مش مفتوح', 'info');
@@ -4114,7 +4166,7 @@ HANDLERS['wallet-transfer'] = function () {
         '<span class="tiny muted" id="wt-to-hint"></span></div>' +
       '<div class="field"><label for="wt-amt">المبلغ (' + APP.currency + ')</label>' +
         '<input class="input" id="wt-amt" type="number" inputmode="decimal" step="1" min="' + Math.round(lim.min / 100) + '" placeholder="' + Math.round(lim.min / 100) + '">' +
-        '<span class="tiny muted">من ' + esc(fmtMoney(lim.min)) + ' لـ ' + esc(fmtMoney(lim.max)) + ' · رصيدك ' + esc(fmtMoney(state.wallet.balance)) + '</span></div>' +
+        '<span class="tiny muted">من ' + esc(fmtMoney(lim.min)) + ' لـ ' + esc(fmtMoney(lim.max)) + ' · المتاح للتحويل ' + esc(fmtMoney(walletSpendable())) + '</span></div>' +
       '<div class="field"><label for="wt-note">ملاحظة (اختياري)</label>' +
         '<input class="input" id="wt-note" maxlength="60" placeholder="مثال: حق الكتب"></div>' +
     '</form>',
@@ -4138,12 +4190,12 @@ HANDLERS['wallet-transfer'] = function () {
         if (!(amount > 0)) return toast('اكتب المبلغ', 'error');
         if (amount < lim.min) return toast(WALLET_REASONS.below_min, 'error');
         if (amount > lim.max) return toast(WALLET_REASONS.above_max, 'error');
-        if (amount > state.wallet.balance) return toast(WALLET_REASONS.insufficient, 'error');
+        if (amount > walletSpendable()) return toast(WALLET_REASONS.insufficient + ' (المتاح ' + fmtMoney(walletSpendable()) + ')', 'error');
         if (walletKey(to) === walletKey(walletAccount.name)) return toast(WALLET_REASONS.self, 'error');
         const ok = await confirmDialog({
           title: 'تأكيد التحويل',
           message: 'هتحوّل ' + fmtMoney(amount) + ' لـ «' + to + '».',
-          note: 'الفلوس بتخرج من رصيدك على طول. رصيدك بعد التحويل: ' + fmtMoney(Math.max(0, state.wallet.balance - amount)) + '.',
+          note: 'الفلوس بتخرج من رصيدك على طول. رصيدك بعد التحويل: ' + fmtMoney(Math.max(0, walletSpendable() - amount)) + '.',
           confirmText: 'أيوة، حوّل'
         });
         if (!ok) return;
@@ -4985,6 +5037,11 @@ function settingsScreen() {
           '<div class="sum"><span>رصيدك على السيرفر</span><b>' + esc(fmtMoney(walletAccount.balance || 0)) + '</b></div>' +
           '<div class="sum"><span>آخر مزامنة</span><b>' + (walletAccount.lastSync ? esc(fmtDate(new Date(walletAccount.lastSync).toISOString(), true)) : 'لسه') + '</b></div>' +
           (walletAccount.error ? '<div class="note warn" style="margin-top:8px">' + esc(WALLET_REASONS[walletAccount.error] || 'المزامنة متأخرة') + '</div>' : '') +
+          (walletAccount.gap
+            ? '<div class="sum"><span>رصيد جهازك</span><b>' + esc(fmtMoney(state.wallet.balance)) + '</b></div>' +
+              '<div class="note warn" style="margin-top:8px">في فرق بين رصيد جهازك ورصيد السيرفر. اللي بيتبعت ويستقبل هو رصيد السيرفر — رصيد جهازك مش هيتغيّر لوحده.</div>' +
+              '<button class="btn btn-ghost btn-block btn-sm" style="margin-top:8px" data-act="wallet-adopt-server">اعتمد رصيد السيرفر (' + esc(fmtMoney(walletAccount.balance || 0)) + ')</button>'
+            : '') +
           '<div class="btn-row" style="margin-top:10px">' +
             '<button class="btn btn-ghost btn-sm" data-act="wallet-sync">تحديث</button>' +
             '<button class="btn btn-ghost btn-sm" data-act="wallet-logout">اطلع من الحساب</button>' +
