@@ -4520,7 +4520,7 @@ function settingsScreen() {
     '<div><h1 style="font-size:19px;font-weight:800">الإعدادات</h1>' +
       '<p class="tiny muted">كل حاجة بتتحفظ محليًا على جهازك.</p></div>' +
     feedbackPrompt +
-    pushCard +
+    pushCard() +
 
     '<div class="card">' +
       '<div class="card-head"><h3><svg class="ico"><use href="#i-spark"/></svg> الملف الشخصي</h3></div>' +
